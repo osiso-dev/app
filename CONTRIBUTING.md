@@ -30,6 +30,40 @@ The disk write is the part that can destroy someone's data. If you touch
   and compared with the image. A flash that reports success but did not write
   is worse than an error.
 
+## Size
+
+The macOS release binary is **6.76 MB** (arm64), 7.53 MB (x86_64).
+Compressed: **4.34 MB** gzip, 3.94 MB zstd, **3.56 MB** xz.
+Ship xz, not gzip — it is 18% smaller and this is a download.
+
+Measured breakdown (2026-12-02, arm64):
+
+| Change | Size | Delta |
+| --- | --- | --- |
+| current: femtovg, `default-features = false` | 7,086,064 | — |
+| `renderer-femtovg` → `renderer-software` | 7,070,304 | −15 KB |
+| drop the HTTPS stack (rustls + url + idna + serde) | 6,204,352 | −882 KB |
+| slint's default features instead of an explicit list | 7,626,000 | +540 KB |
+
+**There is no Skia to turn off.** Slint's `default` feature is
+`std, backend-default, renderer-femtovg, renderer-software, accessibility,
+compat-1-2, system-tray` — Skia is opt-in (`renderer-skia`, `renderer-skia-opengl`,
+`renderer-skia-software`, `renderer-skia-vulkan`). We compile it out by
+`default-features = false` plus an explicit list.
+
+(The `skia` you may see in `cargo tree` is **`tiny-skia`** — a small pure-Rust
+rasteriser in the software-renderer path. Different project, similar name.)
+
+**Switching renderers does not help.** The text stack — `read-fonts`,
+`fontique`, `parlance`, `icu_segmenter` — lives in `i-slint-core` and is an
+unconditional dependency with no feature gate. `swash` does come from femtovg,
+but it is mostly a build-time cost. So ~6.2 MB is Slint's floor, and the only
+way below it is to not use Slint — which is what the Swift version is for.
+
+The two levers that actually move the number are **dropping the HTTPS stack**
+(−0.88 MB, but the app loses its built-in catalog picker) and **xz** on the
+download (−0.78 MB vs gzip, free).
+
 ## The interface
 
 `ui/appwindow.slint`. Some Slint facts that cost time to rediscover:
