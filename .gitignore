@@ -1,1 +1,4 @@
-/target
+target/
+pack/
+dist/
+.DS_Store
