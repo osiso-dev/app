@@ -1,0 +1,413 @@
+// osiso —— 三步烧录界面：选镜像 → 选目标盘 → 写入。
+//
+// 约定：
+//   * 颜色写成字面量，不引外部主题；
+//   * 布局交给 VerticalLayout / HorizontalLayout，不在布局子项上写死 width；
+//   * 进度百分比由 Rust 侧绑定成 <int>，不在 Slint 里做四舍五入。
+
+component StepCard inherits Rectangle {
+    in property <string> step-num;
+    in property <string> title;
+    in property <string> subtitle;
+    in property <bool> active: false;
+    in property <bool> clickable: false;
+
+    callback clicked();
+
+    border-radius: 14px;
+    background: active ? #1E2330 : #151821;
+    border-width: 1.5px;
+    border-color: active ? #3B82F6 : #262B38;
+
+    animate background, border-color { duration: 180ms; }
+
+    if (clickable) : TouchArea {
+        clicked => { root.clicked(); }
+        mouse-cursor: pointer;
+    }
+
+    VerticalLayout {
+        padding: 18px;
+        spacing: 10px;
+        alignment: center;
+
+        Rectangle {
+            width: 28px;
+            height: 28px;
+            border-radius: 14px;
+            background: root.active ? #3B82F6 : #262B38;
+            Text {
+                text: root.step-num;
+                color: #FFFFFF;
+                font-weight: 700;
+                font-size: 13px;
+            }
+        }
+
+        Text {
+            text: root.title;
+            color: #F3F4F6;
+            font-size: 15px;
+            font-weight: 600;
+            horizontal-alignment: center;
+        }
+
+        Text {
+            text: root.subtitle;
+            color: #9CA3AF;
+            font-size: 12px;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+}
+
+component DeviceRow inherits Rectangle {
+    in property <string> label;
+    in property <string> detail;
+    in property <bool> selected: false;
+    in property <bool> clickable: true;
+
+    callback clicked();
+
+    height: 46px;
+    border-radius: 8px;
+    background: selected ? #1E2A44 : #1A1E29;
+    border-width: 1px;
+    border-color: selected ? #3B82F6 : #262B38;
+
+    animate background, border-color { duration: 140ms; }
+
+    if (clickable) : TouchArea {
+        clicked => { root.clicked(); }
+        mouse-cursor: pointer;
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+
+        Rectangle {
+            width: 8px;
+            height: 8px;
+            border-radius: 4px;
+            background: root.selected ? #3B82F6 : #3A4152;
+        }
+
+        VerticalLayout {
+            spacing: 1px;
+            VerticalLayout {
+                padding: 0px;
+                spacing: 0px;
+                Text {
+                    text: root.label;
+                    color: #E5E7EB;
+                    font-size: 13px;
+                    font-weight: 600;
+                }
+                Text {
+                    text: root.detail;
+                    color: #8B93A1;
+                    font-size: 11px;
+                }
+            }
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "osiso";
+    width: 900px;
+    height: 560px;
+    background: #10131A;
+
+    // ---- 状态 ----
+    in-out property <string> image-name: "";
+    in-out property <string> image-detail: "未选择镜像文件";
+    in-out property <bool> has-image: false;
+
+    in-out property <[string]> device-labels: [];
+    in-out property <[string]> device-details: [];
+    in-out property <int> selected-device: -1;
+    in-out property <bool> has-device: false;
+
+    in-out property <[string]> release-labels: [];
+    in-out property <[string]> release-urls: [];
+    in-out property <int> selected-release: -1;
+
+    in-out property <bool> flashing: false;
+    in-out property <float> progress: 0.0;
+    in-out property <int> progress-pct: 0;
+    in-out property <string> status-text: "准备就绪";
+    in-out property <string> error-text: "";
+
+    // ---- 回调 ----
+    callback pick-image();
+    callback refresh-devices();
+    callback start-flash();
+    callback open-release();
+    callback release-step(int);
+    callback device-picked(int);
+
+    VerticalLayout {
+        padding: 24px;
+        spacing: 20px;
+
+        // ---- 标题栏 ----
+        HorizontalLayout {
+            alignment: space-between;
+
+            HorizontalLayout {
+                spacing: 9px;
+                alignment: center;
+
+                Text {
+                    text: "◆";
+                    color: #3B82F6;
+                    font-size: 15px;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    text: "osiso";
+                    color: #FFFFFF;
+                    font-size: 20px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+
+            Text {
+                text: root.status-text;
+                color: root.flashing ? #60A5FA : #9CA3AF;
+                font-size: 13px;
+                vertical-alignment: center;
+            }
+        }
+
+        // ---- 三步 ----
+        //
+        // 这里没有用 HorizontalLayout:Slint 的布局默认按内容宽度摆子项,
+        // 三张卡片会挤在左边、右边空一大片。改成一个容器 + 百分比定位,
+        // 宽度是确定的 —— 三张等宽铺满。
+        Rectangle {
+            min-height: 190px;
+            max-height: 190px;
+
+            StepCard {
+                x: 0px;
+                width: 31.5%;
+                height: 100%;
+                step-num: "1";
+                title: "选择系统镜像";
+                subtitle: root.image-detail;
+                active: !root.has-image;
+                clickable: !root.flashing;
+                clicked => { if (!root.flashing) { root.pick-image(); } }
+            }
+
+            StepCard {
+                x: parent.width * 0.3425;
+                width: 31.5%;
+                height: 100%;
+                step-num: "2";
+                title: "选择目标 U 盘";
+                subtitle: root.has-device ? "已选中一个设备" : "未检测到可写设备";
+                active: root.has-image && !root.has-device;
+                clickable: false;
+            }
+
+            StepCard {
+                x: parent.width * 0.685;
+                width: 31.5%;
+                height: 100%;
+                step-num: "3";
+                title: root.flashing ? "正在写入…" : "开始烧录";
+                subtitle: root.flashing ? root.progress-pct + "%" : "清空并写入数据";
+                active: root.has-image && root.has-device && !root.flashing;
+                clickable: root.has-image && root.has-device && !root.flashing;
+                clicked => { if (root.has-image && root.has-device && !root.flashing) { root.start-flash(); } }
+            }
+        }
+
+        // ---- 设备列表 ----
+        Rectangle {
+            border-radius: 12px;
+            background: #151821;
+            border-width: 1px;
+            border-color: #262B38;
+            min-height: 120px;
+
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "可写设备";
+                        color: #9CA3AF;
+                        font-size: 12px;
+                    }
+                    Rectangle {
+                        width: 78px;
+                        height: 24px;
+                        border-radius: 6px;
+                        background: #1E2330;
+                        border-width: 1px;
+                        border-color: #2A2F3D;
+                        TouchArea {
+                            clicked => { if (!root.flashing) { root.refresh-devices(); } }
+                            mouse-cursor: pointer;
+                        }
+                        Text {
+                            text: "刷新";
+                            color: #9CA3AF;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                if (root.device-labels.length == 0) : Text {
+                    text: "没有检测到可写的外部设备";
+                    color: #6B7280;
+                    font-size: 13px;
+                }
+
+                for device[index] in root.device-labels: DeviceRow {
+                    label: device;
+                    detail: root.device-details[index];
+                    selected: index == root.selected-device;
+                    clicked => {
+                        if (!root.flashing) {
+                            root.device-picked(index);
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---- 镜像目录（快捷入口）----
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: start;
+
+            Text {
+                text: "镜像目录";
+                color: #6B7280;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+
+            if (root.release-labels.length > 0) : HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+
+                Rectangle {
+                    width: 26px;
+                    height: 26px;
+                    border-radius: 6px;
+                    background: #1A1E29;
+                    border-width: 1px;
+                    border-color: #2A2F3D;
+                    TouchArea {
+                        clicked => { if (!root.flashing) { root.release-step(-1); } }
+                        mouse-cursor: pointer;
+                    }
+                    Text {
+                        text: "‹";
+                        color: #9CA3AF;
+                        font-size: 14px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Rectangle {
+                    width: 260px;
+                    height: 26px;
+                    border-radius: 6px;
+                    background: #1A1E29;
+                    border-width: 1px;
+                    border-color: #2A2F3D;
+                    Text {
+                        text: root.selected-release >= 0 && root.selected-release < root.release-labels.length
+                              ? root.release-labels[root.selected-release]
+                              : "用 ‹ › 挑一个发行版";
+                        color: #9CA3AF;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Rectangle {
+                    width: 26px;
+                    height: 26px;
+                    border-radius: 6px;
+                    background: #1A1E29;
+                    border-width: 1px;
+                    border-color: #2A2F3D;
+                    TouchArea {
+                        clicked => { if (!root.flashing) { root.release-step(1); } }
+                        mouse-cursor: pointer;
+                    }
+                    Text {
+                        text: "›";
+                        color: #9CA3AF;
+                        font-size: 14px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Rectangle {
+                    width: 88px;
+                    height: 26px;
+                    border-radius: 6px;
+                    background: #1E2A44;
+                    border-width: 1px;
+                    border-color: #3B82F6;
+                    TouchArea {
+                        clicked => { if (!root.flashing) { root.open-release(); } }
+                        mouse-cursor: pointer;
+                    }
+                    Text {
+                        text: "去下载";
+                        color: #93C5FD;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+
+        // ---- 进度条 ----
+        Rectangle {
+            height: 8px;
+            border-radius: 4px;
+            background: #1F2430;
+            clip: true;
+
+            Rectangle {
+                x: 0;
+                width: parent.width * root.progress;
+                height: parent.height;
+                border-radius: 4px;
+                background: #3B82F6;
+                animate width { duration: 120ms; }
+            }
+        }
+
+        if (root.error-text != "") : Text {
+            text: root.error-text;
+            color: #F87171;
+            font-size: 12px;
+        }
+    }
+}

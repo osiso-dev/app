@@ -1,0 +1,37 @@
+[package]
+name = "osiso"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "osiso — write a system image to a USB stick."
+license = "MIT"
+repository = "https://github.com/osiso-dev/app"
+
+[dependencies]
+slint = { version = "1.19", default-features = false, features = [
+    "std",
+    "backend-winit",
+    "renderer-femtovg",
+    # slint 要求声明向前兼容的最低版本,否则编译不过
+    "compat-1-18",
+] }
+# 原生文件选择框（Finder / Explorer / GTK）
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# HTTPS 客户端。用默认的 rustls:纯 Rust,三个平台行为一致,不需要系统装
+# OpenSSL。试过 macOS 上换 native-tls(系统自带的 Security.framework),
+# 只省 0.5 MB,却要在运行时配 provider、Linux 还得依赖 libssl —— 不划算。
+ureq = "3.5"
+
+[build-dependencies]
+slint-build = "1.19"
+
+[profile.release]
+# 极限体积：UI 小工具不值得占几十 MB
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
