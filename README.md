@@ -1,3 +1,18 @@
+# osiso (Slint edition) — archived
+
+> **This edition is retired.** The project moved to a native macOS app in
+> Swift ([`osiso-dev/app-swift`](https://github.com/osiso-dev/app-swift)) and
+> a Tauri app for Windows and Linux
+> ([`osiso-dev/app-tauri`](https://github.com/osiso-dev/app-tauri)).
+>
+> **The code stays here** — it is the reference for the disk-write contract
+> (whole disks only, never the system disk, `sync` before unplug, read back and
+> compare), and the Rust/Slint build stays the fallback if the Tauri app ever
+> turns out not to work on some Linux distribution.
+>
+> Do not start new work here. The decisions are recorded in
+> [`osiso-dev/mneme`](https://github.com/osiso-dev/mneme).
+
 # osiso
 
 **Write a system image to a USB stick.** A small desktop flasher — three steps:
@@ -63,10 +78,11 @@ Downloads default to the **China-region mirror** when the catalog has one.
 
 ## The plan: Slint first, then Swift on macOS
 
-The macOS version will be rebuilt in Swift + SwiftUI for a native feel and a
-1 MB-class binary. The **disk core is the contract, not the interface** — the
-Swift version must behave identically: same drive selection, same write
-semantics, same verification.
+> **Done — and Slint lost.** The macOS app was rebuilt in Swift + SwiftUI for a
+> native feel and a 1 MB-class binary, and the Slint edition was retired in
+> favour of it plus the Tauri edition for Windows and Linux. The **disk core is
+> the contract, not the interface** — the other editions must behave
+> identically: same drive selection, same write semantics, same verification.
 
 The reasoning is recorded in the private headquarters
 ([osiso-dev/mneme](https://github.com/osiso-dev/mneme)).

@@ -1,3 +1,16 @@
+# osiso(Slint 版)—— 已归档
+
+> **这一版退役了。** 项目改用 macOS 原生的 Swift 版
+> ([`osiso-dev/app-swift`](https://github.com/osiso-dev/app-swift)),Windows 与
+> Linux 用 Tauri 版([`osiso-dev/app-tauri`](https://github.com/osiso-dev/app-tauri))。
+>
+> **代码留在这里** —— 它是"怎么写盘"这份契约的参考实现(只写整盘、绝不写系统盘、
+> 拔盘前 sync、写完读回来比对),也是 Tauri 哪天在某个 Linux 发行版上不合用时
+> 的退路。
+>
+> 别在这里开新工作。决定的过程记在
+> [`osiso-dev/mneme`](https://github.com/osiso-dev/mneme)。
+
 # osiso
 
 **把系统镜像写进 U 盘。** 一个小的桌面烧录器 —— 三步：选镜像、选盘、写入。
