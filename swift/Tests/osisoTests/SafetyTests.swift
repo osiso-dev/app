@@ -211,6 +211,29 @@ final class SafetyTests: XCTestCase {
         }
     }
 
+    // MARK: - 枚举不许卡死
+
+    /// **枚举设备必须在有限时间内回来。**
+    ///
+    /// 曾经卡死过:`diskutil info` 在某些盘上(带 APFS 容器的 USB 盘)
+    /// 会**永远不返回**,而枚举是在主线程上等的 ——
+    /// 于是应用起不来,界面测试的宿主都连不上
+    /// ("The test runner hung before establishing connection")。
+    ///
+    /// 现在的做法:枚举只用 `diskutil list -plist` 一次,其余问 DiskArbitration;
+    /// 读管道还有看门狗。这个测试就是防它再犯。
+    func testEnumerationCompletesPromptly() {
+        let start = Date()
+        let list = Disk.list()
+        let elapsed = Date().timeIntervalSince(start)
+
+        XCTAssertLessThan(elapsed, 10, "枚举设备不该超过 10 秒(曾经卡死)")
+        // 列出来的都该是能烧的盘 —— 不该有内置盘混进来。
+        for d in list {
+            XCTAssertFalse(d.isInternal, "\(d.identifier) 是内置盘,不该列出来")
+        }
+    }
+
     // MARK: - 目标盘的最后一道检查
 
     /// **绝不写分区** —— 契约里最硬的一条。

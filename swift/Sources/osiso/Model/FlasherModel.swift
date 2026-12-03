@@ -319,10 +319,31 @@ final class FlasherModel {
         status = catalog.offline ? L.t("lib.offline") : ""
     }
 
+    /// 重新列设备 —— **在后台做,完了回主线程更新**。
+    ///
+    /// 枚举要起好几个 `diskutil` 进程,主线程上等会把界面冻住。
+    /// (实测卡过一次:"The test runner hung before establishing connection"。)
     func refreshDevices() {
         // UI 测试:设备是定死的 —— 别让真设备把演示设备冲掉。
         guard !isUITest else { return }
-        devices = Disk.list()
+        // 兜底文案在主线程上取 —— `L.t` 要读界面语言,不该在后台碰。
+        let unknown = L.t("common.unknown")
+        Task { [weak self] in
+            let list = await Task.detached(priority: .userInitiated) {
+                Disk.list(unknownModel: unknown)
+            }.value
+            await MainActor.run { self?.applyDevices(list) }
+        }
+    }
+
+    /// 同步列设备 —— 给 MCP 用(它没有界面,等一会儿无所谓)。
+    func refreshDevicesNow() {
+        guard !isUITest else { return }
+        applyDevices(Disk.list(unknownModel: L.t("common.unknown")))
+    }
+
+    private func applyDevices(_ list: [Device]) {
+        devices = list
         if let i = deviceIndex, i >= devices.count { deviceIndex = nil }
     }
 

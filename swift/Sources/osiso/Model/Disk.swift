@@ -165,71 +165,79 @@ enum Disk {
 
     /// 列出外接的物理盘。
     ///
-    /// **哪些盘算数**由 `diskutil list -plist external physical` 决定 ——
-    /// diskutil 自己就懂"合成容器不算盘""磁盘映像不算盘""内置盘不算盘",
-    /// 自己再实现一遍只会抄错。
+    /// **一次 `diskutil list -plist` + DiskArbitration,就够了。**
     ///
-    /// **每块盘是什么**由 DiskArbitration 补齐 —— 在进程里查,不花进程钱。
-    static func list() -> [Device] {
-        guard let root = plist(args: ["list", "-plist", "external", "physical"]) else { return [] }
-        let wholeIDs = (root["WholeDisks"] as? [String]) ?? []
+    /// 特别注意**不要用 `diskutil info`** —— 实测有些盘会让它**卡住不动**
+    /// (带 APFS 容器的 USB 盘就会),而这里是启动路径:
+    /// 卡住就是应用起不来,界面测试的宿主都连不上
+    /// ("The test runner hung before establishing connection")。
+    /// `list -plist` 给的已经够用:Content、Size、容器→物理存储的对应关系;
+    /// 型号、总线、能不能写、内置还是外置,DiskArbitration 全都有。
+    ///
+    /// - Parameter unknownModel: 型号认不出来时的兜底文案。
+    ///   **由调用方在主线程上取好再传进来** —— 这个函数会跑到后台线程去,
+    ///   而 `L.t` 要读界面语言(那是会被改的),不该在后台碰。
+    static func list(unknownModel: String = "") -> [Device] {
+        guard let root = plist(args: ["list", "-plist"]) else { return [] }
 
-        // 启动盘只查一次 —— 每块盘查一次太浪费。
-        let boot = bootDiskID()
-        // 挂载点一次拿全 —— DA 那边是进程内查询。
-        let mounts = DA.mountpoints()
-
-        // 挂载点要挂到**物理盘**上。
-        //
-        // APFS 的卷挂在**容器**上(`disk7s1` → `disk7`),容器才挂在物理盘上(`disk6`)。
-        // 用户在 `/Volumes/新加卷` 里看到的文件,其实躺在 disk6 上 ——
-        // "源是不是在这个盘上"得按物理盘算,不然这一关就是空的。
-        var mountsByPhysical: [String: [String]] = [:]
-        for (container, paths) in mounts {
-            let physical = physicalStore(of: container) ?? container
-            mountsByPhysical[physical, default: []].append(contentsOf: paths)
+        // 设备名 → 条目;容器 → 它的物理存储(disk7 → disk6s1)。
+        var entries: [String: [String: Any]] = [:]
+        var stores: [String: String] = [:]
+        for entry in (root["AllDisksAndPartitions"] as? [[String: Any]]) ?? [] {
+            guard let id = entry["DeviceIdentifier"] as? String else { continue }
+            entries[id] = entry
+            if let store = (entry["APFSPhysicalStores"] as? [[String: String]])?
+                .first?["DeviceIdentifier"] {
+                stores[id] = store
+            }
         }
 
+        let boot = bootDiskID(stores: stores)
+        let mounts = mountpointsByPhysical(stores: stores)
+
         var devices: [Device] = []
-        for id in wholeIDs {
-            guard let info = plist(args: ["info", "-plist", "/dev/\(id)"]) else { continue }
-            guard (info["WholeDisk"] as? Bool) == true else { continue }
+        for id in entries.keys.sorted() {
+            let entry = entries[id]!
 
-            let isInternal = (info["Internal"] as? Bool) ?? false
-            // 外接盘才列出来 —— 内置的没得烧。
-            if isInternal { continue }
-
-            let size = (info["Size"] as? Int).map { UInt64($0) }
-                ?? (info["DeviceSize"] as? Int).map { UInt64($0) }
-                ?? 0
-            guard size > 0 else { continue }
+            // 只要**有分区表的整盘** —— 那才是能被烧的盘。
+            // 容器(Apple_APFS_Container)、卷、镜像都不算。
+            guard let content = entry["Content"] as? String,
+                  content == "GUID_partition_scheme" || content == "FDisk_partition_scheme"
+            else { continue }
 
             let da = DA.info(id)
-            // 型号:DA 的名字更全(带品牌),diskutil 的更干净 —— DA 的没有就用它。
+            // 虚拟盘(磁盘映像、合成容器)不做目标。
+            if da?.deviceProtocol == "Virtual Interface" { continue }
+            // 内置盘不做目标。
+            if da?.isInternal == true { continue }
+
+            let size = (entry["Size"] as? Int).map { UInt64($0) } ?? 0
+            guard size > 0 else { continue }
+
             let model: String
             if let da, !da.cleanName.isEmpty {
                 model = da.cleanName
             } else {
-                model = (info["MediaName"] as? String) ?? L.t("common.unknown")
+                model = unknownModel
             }
+
             var dev = Device(
                 // id 就是**数组下标** —— UI 和 MCP 都拿它当下标用。
                 id: devices.count,
-                path: (info["DeviceNode"] as? String) ?? "/dev/\(id)",
+                path: "/dev/\(id)",
                 identifier: id,
                 model: model,
                 sizeBytes: size,
-                bus: da?.deviceProtocol ?? (info["BusProtocol"] as? String) ?? "",
-                isInternal: isInternal,
+                bus: da?.deviceProtocol ?? "",
+                isInternal: da?.isInternal ?? false,
                 isSystem: boot == id
             )
             // 只读盘要列出来(用户看得见),但标出来 —— 不能选。
             dev.isReadOnly = !(da?.isWritable ?? true)
             dev.isRemovable = da?.isRemovable ?? false
-            // 合成容器(APFS Container)不是真盘 —— 写它等于写坏整个物理盘。
-            dev.isVirtual = (info["VirtualOrPhysical"] as? String) == "Virtual"
-            dev.mountpoints = mountsByPhysical[id] ?? []
-            dev.partitionTableType = partitionTableType(content: info["Content"] as? String)
+            dev.isVirtual = da?.deviceProtocol == "Virtual Interface"
+            dev.mountpoints = mounts[id] ?? []
+            dev.partitionTableType = partitionTableType(content: content)
 
             devices.append(dev)
         }
@@ -237,10 +245,46 @@ enum Disk {
     }
 
     /// 正在启动的那个盘 —— 绝对不能烧。
-    private static func bootDiskID() -> String? {
-        guard let info = plist(args: ["info", "-plist", "/"]) else { return nil }
-        if let p = info["ParentWholeDisk"] as? String { return p }
-        return info["DeviceIdentifier"] as? String
+    ///
+    /// 走的是「根卷在哪块物理盘上」,不查 diskutil info(会卡)。
+    private static func bootDiskID(stores: [String: String]) -> String? {
+        guard let session = DA.session,
+              let disk = DADiskCreateFromVolumePath(kCFAllocatorDefault, session,
+                                                    URL(fileURLWithPath: "/") as CFURL),
+              let bsd = DADiskGetBSDName(disk)
+        else { return nil }
+        // 根卷 → 它的容器 → 物理存储 → 整盘
+        let whole = DA.wholeDiskName(String(cString: bsd))
+        guard let store = stores[whole] else { return whole }
+        return DA.wholeDiskName(store)
+    }
+
+    /// 挂载点 → 物理盘。
+    ///
+    /// APFS 的卷挂在**容器**上(disk7s1 → disk7),容器才挂在物理盘上(disk6)。
+    /// 用户看到的是「这块 U 盘」—— 所以要归到物理盘。
+    private static func mountpointsByPhysical(stores: [String: String]) -> [String: [String]] {
+        var map: [String: [String]] = [:]
+        guard let session = DA.session else { return map }
+
+        let urls = FileManager.default.mountedVolumeURLs(
+            includingResourceValuesForKeys: [.volumeLocalizedNameKey],
+            options: []
+        ) ?? []
+
+        for url in urls {
+            guard let disk = DADiskCreateFromVolumePath(kCFAllocatorDefault, session,
+                                                        url as CFURL),
+                  let bsd = DADiskGetBSDName(disk)
+            else { continue }
+            var whole = DA.wholeDiskName(String(cString: bsd))
+            // 是容器的话,再往上走一层到物理盘。
+            if let store = stores[whole] {
+                whole = DA.wholeDiskName(store)
+            }
+            map[whole, default: []].append(url.path)
+        }
+        return map
     }
 
     /// 分区表类型。
@@ -250,20 +294,6 @@ enum Disk {
         case "FDisk_partition_scheme": return "mbr"
         default: return nil
         }
-    }
-
-    /// APFS 容器背后的**物理盘**。
-    ///
-    /// `diskutil` 给的是 `APFSPhysicalStores` —— 一串字典:
-    /// `[{"APFSPhysicalStore": "disk6s1"}]`。
-    /// 物理存储常常是个分区(`disk6s1`),而我们要的是它背后的整盘(`disk6`)。
-    ///
-    /// 不是 APFS 容器就没有这一项 —— 返回 nil,调用方按"它自己就是物理盘"处理。
-    private static func physicalStore(of name: String) -> String? {
-        guard let info = plist(args: ["info", "-plist", "/dev/\(name)"]) else { return nil }
-        let stores = (info["APFSPhysicalStores"] as? [[String: String]]) ?? []
-        guard let store = stores.first?["APFSPhysicalStore"] else { return nil }
-        return DA.wholeDiskName(store)
     }
 
     // MARK: 写入
@@ -482,17 +512,33 @@ enum Disk {
             }
         }
 
-        guard let info = plist(args: ["info", "-plist", device]) else {
-            // 查不到就当没查到 —— 下面的开写会自己再失败一次。
-            return
-        }
-        if (info["Internal"] as? Bool) == true {
+        let name = (device as NSString).lastPathComponent
+
+        // 内置盘不做目标。DiskArbitration 直接给 —— 不用 diskutil info(会卡)。
+        if DA.info(name)?.isInternal == true {
             throw DiskError.systemDiskRefused
         }
+
         // 启动盘(不管它是不是被标成 external)。
-        if let id = info["DeviceIdentifier"] as? String, id == bootDiskID() {
+        // `list -plist` 一次就够 —— 不用 `info`(某些盘会让它卡住,写盘就悬在那)。
+        if let root = plist(args: ["list", "-plist"]),
+           let boot = bootDiskID(stores: physicalStores(in: root)),
+           boot == name {
             throw DiskError.systemDiskRefused
         }
+    }
+
+    /// 从 `diskutil list -plist` 的结果里取出「容器 → 物理存储」。
+    private static func physicalStores(in root: [String: Any]) -> [String: String] {
+        var stores: [String: String] = [:]
+        for entry in (root["AllDisksAndPartitions"] as? [[String: Any]]) ?? [] {
+            guard let id = entry["DeviceIdentifier"] as? String,
+                  let store = (entry["APFSPhysicalStores"] as? [[String: String]])?
+                    .first?["DeviceIdentifier"]
+            else { continue }
+            stores[id] = store
+        }
+        return stores
     }
 
     /// 瞬时错误最多重试几次。
@@ -526,7 +572,17 @@ enum Disk {
     /// `diskutil info -plist /dev/disk6` 是对的;
     /// `diskutil /dev/disk6 info -plist` 会被当成"不认识这个动词",
     /// 什么都不输出(退出码 0),于是这里悄悄返回 nil。
-    static func plist(args: [String]) -> [String: Any]? {
+    ///
+    /// **带看门狗。**
+    ///
+    /// 读管道要读到 EOF 才算完,而 EOF 要求**所有**写端都被关掉。
+    /// 子进程是继承文件描述符的 —— 所以**同时**再起一个 diskutil,
+    /// 它就攥着上一个管道的写端,上一个的 EOF 永远不来,
+    /// 读端就**永远卡在那儿**。
+    ///
+    /// 所以:父进程这边的写端 spawn 完就关掉,再配一个看门狗,
+    /// 超时就把它掐掉(子进程一死,写端就关,读端自然收到 EOF)。
+    static func plist(args: [String], timeout: TimeInterval = 8) -> [String: Any]? {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/sbin/diskutil")
         p.arguments = args
@@ -534,7 +590,17 @@ enum Disk {
         p.standardOutput = pipe
         p.standardError = FileHandle.nullDevice
         do { try p.run() } catch { return nil }
+
+        // **父进程这边的写端,spawn 完就关** ——
+        // 不然下一个 diskutil 会继承它,这个的 EOF 就永远不来。
+        try? pipe.fileHandleForWriting.close()
+
+        // 看门狗:超时就掐掉它。
+        let watchdog = DispatchWorkItem { p.terminate() }
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: watchdog)
+
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        watchdog.cancel()
         p.waitUntilExit()
         guard !data.isEmpty else { return nil }
 
@@ -543,4 +609,5 @@ enum Disk {
               let dict = obj as? [String: Any] else { return nil }
         return dict
     }
+
 }

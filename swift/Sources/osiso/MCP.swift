@@ -160,7 +160,7 @@ struct MCPServer {
         switch name {
         case "list_devices":
             let list = onMain { () -> [[String: Any]] in
-                model.refreshDevices()
+                model.refreshDevicesNow()
                 return model.devices.map {
                     ["id": $0.id, "path": $0.path, "model": $0.model,
                      "size": $0.sizeBytes, "size_text": $0.sizeText,
