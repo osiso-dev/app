@@ -24,7 +24,7 @@ let arguments = CommandLine.arguments
 //
 // 这个分支必须在碰 AppKit 之前 —— 它是一个纯命令行子命令。
 if let helperAt = arguments.firstIndex(of: "--write-helper") {
-    var image = "", device = "", progress = "", result = "", cancel = ""
+    var jobs = "", progress = "", result = "", cancel = ""
     var verify = true
 
     var i = helperAt + 1
@@ -32,8 +32,7 @@ if let helperAt = arguments.firstIndex(of: "--write-helper") {
         let flag = arguments[i]
         let value = i + 1 < arguments.count ? arguments[i + 1] : ""
         switch flag {
-        case "--image": image = value; i += 1
-        case "--device": device = value; i += 1
+        case "--jobs": jobs = value; i += 1
         case "--progress": progress = value; i += 1
         case "--result": result = value; i += 1
         case "--cancel": cancel = value; i += 1
@@ -44,8 +43,8 @@ if let helperAt = arguments.firstIndex(of: "--write-helper") {
     }
 
     exit(WriteHelper.runHelper(
-        image: image, device: device,
-        progressPath: progress, resultPath: result, cancelPath: cancel, verify: verify
+        jobsPath: jobs, progressPath: progress,
+        resultPath: result, cancelPath: cancel, verify: verify
     ))
 }
 
@@ -53,7 +52,8 @@ if let helperAt = arguments.firstIndex(of: "--write-helper") {
 func pageFromName(_ name: String) -> FlasherModel.Page {
     switch name {
     case "library": return .library
-    default: return .flow
+    case "multi": return .multi
+    default: return .direct
     }
 }
 

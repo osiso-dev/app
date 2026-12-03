@@ -7,7 +7,7 @@ import SwiftUI
 // 数据是造出来的:不联网、不碰真设备、不下东西。
 
 @MainActor
-private func previewModel(page: FlasherModel.Page = .flow) -> FlasherModel {
+private func previewModel(page: FlasherModel.Page = .direct) -> FlasherModel {
     let model = FlasherModel()
     model.isUITest = true
     model.loadDemoFlow()
@@ -24,7 +24,7 @@ private func previewShell(_ page: FlasherModel.Page) -> some View {
         .environment(\.colorScheme, .dark)
 }
 
-#Preview("刻录主流程") { previewShell(.flow) }
+#Preview("刻录主流程") { previewShell(.direct) }
 
 #Preview("镜像库") { previewShell(.library) }
 

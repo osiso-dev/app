@@ -3,7 +3,7 @@ import AppKit
 
 /// 启动时传进来的参数(比如 `--page library`)。
 enum AppLaunch {
-    @MainActor static var page: FlasherModel.Page = .flow
+    @MainActor static var page: FlasherModel.Page = .direct
     /// 塞演示数据 —— 给截图和文档用。
     @MainActor static var demo = false
     /// UI 测试模式:不联网、不碰真设备,状态全是定死的。
@@ -32,7 +32,7 @@ struct OsiSoApp: App {
                 .task {
                     // 先切页,再拉数据 —— 目录从网上来,可能慢好几秒,
                     // 界面不能干等着。
-                    if AppLaunch.page != .flow { model.go(AppLaunch.page) }
+                    if AppLaunch.page != .direct { model.go(AppLaunch.page) }
                     if AppLaunch.uitest {
                         // UI 测试:状态定死 —— 不联网、不碰真设备、不下东西。
                         model.isUITest = true
@@ -63,7 +63,7 @@ struct OsiSoApp: App {
         }
         .windowResizability(.contentMinSize)
         .defaultPosition(.center)
-        .defaultSize(width: 1120, height: 720)
+        .defaultSize(width: 1120, height: 700)
         .commands {
             CommandGroup(replacing: .newItem) {}
         }
@@ -139,7 +139,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 /// 应用外壳 —— **一条顶栏 + 一块内容**。
 ///
 /// 原来那条 208px 的侧边导轨拿掉了:主流程(Etcher 式三步)是应用的主体,
-/// 不该被一列导航占着半边屏幕。要去别的地方,顶栏上有按钮。
+/// 不该被一列导航占着半边屏幕。导航改成**顶栏上的页签** ——
+///
+/// - 页签紧挨着 logo:那是主导航该在的位置,而不是右上角一个不起眼的按钮;
+/// - 三个页签:直出 / 多镜像 / 镜像库。
 struct RootView: View {
     let model: FlasherModel
     @Environment(DownloadCenter.self) private var downloads
@@ -149,55 +152,48 @@ struct RootView: View {
             TopBar(model: model)
             Divider().overlay(Color.line)
             switch model.page {
-            case .flow:
+            case .direct:
                 FlashFlowView(model: model)
+            case .multi:
+                MultiFlowView(model: model)
             case .library:
                 LibraryView(model: model, mode: .page)
             }
         }
-        .frame(minWidth: 900, minHeight: 600)
+        .frame(minWidth: 1000, minHeight: 660)
         .background(Color.bg)
         .onAppear { model.downloads = downloads }
     }
 }
 
-/// 顶栏 —— logo + 模块切换 + 语言。
+/// 顶栏 —— logo + **页签** + 语言。
 struct TopBar: View {
     let model: FlasherModel
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 16) {
             HStack(spacing: 7) {
                 Text("◆").font(.system(size: 13)).foregroundColor(Color.accent)
                 Text("osiso").font(.system(size: 15, weight: .bold)).foregroundColor(Color.ink)
             }
 
-            Spacer()
-
-            // 刻录 ⇄ 镜像库 —— 两个大模块之间就这一个开关。
-            if model.page == .flow {
-                Button {
-                    model.page = .library
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "square.grid.2x2")
-                        Text(L.t("lib.title"))
+            // 页签 —— 紧挨着 logo。主导航就该在这儿。
+            HStack(spacing: 4) {
+                ForEach(FlasherModel.Page.allCases.sorted { $0.order < $1.order }, id: \.self) { page in
+                    TabButton(
+                        title: L.t(page.key),
+                        icon: page.icon,
+                        active: model.page == page
+                    ) {
+                        model.go(page)
                     }
+                    .accessibilityIdentifier("tab.\(page)")
                 }
-                .buttonStyle(SoftStyle(tint: .ink))
-                .accessibilityIdentifier("top.library")
-            } else {
-                Button {
-                    model.page = .flow
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "chevron.left")
-                        Text(L.t("flow.title"))
-                    }
-                }
-                .buttonStyle(SoftStyle(tint: .ink))
-                .accessibilityIdentifier("top.flow")
             }
+            .padding(3)
+            .background(RoundedRectangle(cornerRadius: 9).fill(Color.bg.opacity(0.6)))
+
+            Spacer()
 
             Menu {
                 ForEach(L.available, id: \.0) { code, name in
@@ -222,8 +218,40 @@ struct TopBar: View {
             .accessibilityIdentifier("top.language")
         }
         .padding(.horizontal, 18)
-        .padding(.vertical, 10)
+        .padding(.vertical, 9)
         .background(Color.panel)
+    }
+}
+
+/// 一个页签。
+struct TabButton: View {
+    let title: String
+    let icon: String
+    let active: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 11, weight: .medium))
+                Text(title)
+                    .font(.system(size: 13, weight: active ? .semibold : .regular))
+            }
+            .foregroundColor(active ? Color.ink : Color.ink3)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 7)
+                    .fill(active ? Color.cardActive : Color.clear)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7)
+                    .stroke(active ? Color.line : Color.clear, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 

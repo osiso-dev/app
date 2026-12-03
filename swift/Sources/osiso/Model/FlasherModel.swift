@@ -70,15 +70,43 @@ final class FlasherModel {
 
     // MARK: 页面
 
-    /// 应用只有两个大模块。
+    /// 应用的三个页签。
     ///
-    /// * **flow** —— 刻录主流程,三步:选镜像 → 选磁盘 → 刻录。**像 Etcher**,
+    /// * **direct** —— 直出:选一个镜像 → 选一块盘 → 烧。**像 Etcher**,
     ///   进来就在这条路上,不给人别的岔路。
+    /// * **multi** —— 多镜像:一次把多个镜像烧到多块盘上(批量装机)。
     /// * **library** —— 镜像库,另一套逻辑:找镜像、看下载情况、管理目录与缓存。
     ///   **下载并发、地区这些都归它** —— 主流程不掺和下载管理的事。
-    enum Page: Hashable {
-        case flow
+    enum Page: Hashable, CaseIterable {
+        case direct
+        case multi
         case library
+
+        /// 页签在顶栏上的次序。
+        var order: Int {
+            switch self {
+            case .direct: return 0
+            case .multi: return 1
+            case .library: return 2
+            }
+        }
+
+        /// 文案 key。
+        var key: String {
+            switch self {
+            case .direct: return "tab.direct"
+            case .multi: return "tab.multi"
+            case .library: return "tab.library"
+            }
+        }
+
+        var icon: String {
+            switch self {
+            case .direct: return "flame"
+            case .multi: return "square.stack.3d.up"
+            case .library: return "square.grid.2x2"
+            }
+        }
     }
 
     /// 镜像库里的三个页签。
@@ -106,7 +134,7 @@ final class FlasherModel {
         return downloads.item(name)
     }
 
-    var page: Page = .flow
+    var page: Page = .direct
 
     /// 镜像库当前在哪一栏。
     var libraryTab: LibraryTab = .catalog
@@ -139,6 +167,51 @@ final class FlasherModel {
     var flashSpeed: Double = 0
     var errorText = ""
     var status = ""
+
+    // MARK: 多镜像(批量)
+
+    /// 多镜像 tab:勾中的镜像。
+    ///
+    /// **只收已经能用的镜像** —— 缓存里下好的,或者用户自己指定的本地文件。
+    /// 目录里还没下的,先在镜像库下好再来。
+    var batchImages: [ChosenImage] = []
+    /// 多镜像 tab:勾中的盘。
+    var batchDevices: [Device] = []
+
+    /// 配对好的活儿 —— **第 N 个镜像配第 N 个盘**。
+    ///
+    /// 一一配对,不交叉 —— 「镜像 A 烧到盘 1」这种事用户得心里有数,
+    /// 交叉配对会让人怀疑是不是烧错了。
+    var batchPairs: [(image: ChosenImage, device: Device)] {
+        zip(batchImages, batchDevices).map { (image: $0, device: $1) }
+    }
+
+    /// 没配上的部分 —— 界面上要说清楚,别让人以为全都烧了。
+    var batchUnpairedImages: Int { max(0, batchImages.count - batchDevices.count) }
+    var batchUnpairedDevices: Int { max(0, batchDevices.count - batchImages.count) }
+
+    /// 批量能不能开烧。
+    var batchReady: Bool {
+        !batchPairs.isEmpty && !batchImages.isEmpty && !batchDevices.isEmpty
+    }
+
+    /// 勾一个镜像(再点一次是取消)。
+    func toggleBatchImage(_ image: ChosenImage) {
+        if let i = batchImages.firstIndex(where: { $0.id == image.id }) {
+            batchImages.remove(at: i)
+        } else {
+            batchImages.append(image)
+        }
+    }
+
+    /// 勾一块盘(再点一次是取消)。
+    func toggleBatchDevice(_ device: Device) {
+        if let i = batchDevices.firstIndex(where: { $0.id == device.id }) {
+            batchDevices.remove(at: i)
+        } else {
+            batchDevices.append(device)
+        }
+    }
     var history: [HistoryEntry] = []
     var cached: [CachedImage] = []
 
@@ -757,6 +830,99 @@ final class FlasherModel {
         cancelToken?.call()
     }
 
+    // MARK: 批量刻录
+
+    /// 批量:现在在烧第几个(从 0 开始)。
+    var batchJobIndex: Int = 0
+    /// 批量:一共几个。
+    var batchJobCount: Int = 0
+
+    /// 批量:一次烧多个镜像到多块盘。
+    ///
+    /// **一次授权** —— 一批活儿只问一次密码,不然五个盘要输五次。
+    @discardableResult
+    func startBatchFlash() -> Bool {
+        guard !flashing else { return false }
+        guard batchReady else {
+            errorText = L.t("multi.needBoth")
+            return false
+        }
+        // **每一对都得过一遍护栏** —— 一个有问题的盘不许混进一批里。
+        for pair in batchPairs {
+            if pair.device.isSystem || pair.device.isInternal {
+                errorText = L.t("err.systemDisk"); return false
+            }
+            if pair.device.isReadOnly {
+                errorText = L.t("err.readOnlyDevice"); return false
+            }
+            if pair.device.isVirtual {
+                errorText = L.t("err.virtualDisk"); return false
+            }
+            if isCompressed(pair.image.fileName) {
+                errorText = L.t("err.compressedImage"); return false
+            }
+        }
+
+        let jobs = batchPairs.map { pair -> WriteHelper.Job in
+            let url = Cache.cachedURL(named: pair.image.fileName)
+                ?? URL(fileURLWithPath: pair.image.detail).appendingPathComponent(pair.image.fileName)
+            return WriteHelper.Job(
+                image: url.path,
+                device: pair.device.path,
+                label: "\(pair.image.fileName) → \(pair.device.path)"
+            )
+        }
+
+        let verify = Settings.shared.verifyAfterWrite
+        flash = .running
+        flashPhase = .preparing
+        flashProgress = 0
+        flashWritten = 0
+        flashTotal = 0
+        flashSpeed = 0
+        errorText = ""
+        batchJobIndex = 0
+        batchJobCount = jobs.count
+
+        let started = Date()
+        var lastBytes: UInt64 = 0
+        var lastAt = started
+
+        cancelToken = WriteHelper.run(jobs: jobs, verify: verify) { p in
+            let now = Date()
+            let dt = now.timeIntervalSince(lastAt)
+            var instant: Double? = nil
+            if dt >= 0.4 {
+                instant = Double(p.written - lastBytes) / dt
+                lastBytes = p.written
+                lastAt = now
+            }
+            Task { @MainActor [weak self] in
+                self?.batchJobIndex = p.jobIndex
+                self?.updateFlashProgress(phase: p.phase, written: p.written,
+                                         total: p.total, instant: instant)
+            }
+        } completion: { result in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.cancelToken = nil
+                self.flashVerified = result.verified
+                if result.ok {
+                    self.flash = .done
+                    self.flashPhase = .done
+                    self.flashProgress = 1
+                    self.recordHistory(ok: true)
+                } else {
+                    self.flashPhase = .failed
+                    let message = self.message(for: result)
+                    self.flash = .failed(message)
+                    self.recordHistory(ok: false, note: message)
+                }
+            }
+        }
+        return true
+    }
+
     /// 把 helper 报回来的错误码翻成**用户当前界面语言**的文案。
     ///
     /// helper 跑在 root 环境下,它的语言跟用户的不一定一样 ——
@@ -841,7 +1007,7 @@ final class FlasherModel {
     }
 
     func goHome() {
-        page = .flow
+        page = .direct
         chosen = nil
         deviceIndex = nil
         check = .idle

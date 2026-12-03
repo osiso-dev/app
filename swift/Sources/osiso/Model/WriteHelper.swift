@@ -13,12 +13,31 @@ import Darwin
 /// 系统弹标准的管理员授权框,用户输完密码,命令以 root 跑。
 ///
 /// **安全上的取舍**:提权的是**我们自己这个二进制**的一个子命令
-/// (`--write-helper`),它只做一件事:把一个镜像写进一个指定的设备。
+/// (`--write-helper`),它只做一件事:把镜像写进指定的设备。
 ///
 ///   * 界面上的所有判定(这个盘能不能烧)都在提权**之前**做完;
 ///   * 提权之后 helper **自己再查一遍** —— 不信任界面的结论;
 ///   * helper 拿到的参数是明文的路径,写在临时目录里的脚本里,跑完就删。
 enum WriteHelper {
+
+    /// 一次要烧的活儿 —— 一个镜像、一块盘。
+    struct Job {
+        var image: String
+        var device: String
+        /// 给界面看的一行字 —— 进度条上要说得清现在在烧哪个。
+        var label: String = ""
+    }
+
+    /// 进度。
+    struct Progress: Equatable {
+        var phase: WritePhase
+        var written: UInt64
+        var total: UInt64
+        /// 第几个活儿(从 0 开始)。批量烧的时候要知道在烧哪一个。
+        var jobIndex: Int = 0
+        var jobCount: Int = 1
+        var label: String = ""
+    }
 
     /// 一次写盘的结果。
     struct Result {
@@ -34,6 +53,9 @@ enum WriteHelper {
         var cancelled: Bool = false
         /// **校验真的跑了没有** —— 决定最后能不能说"成功"。
         var verified: Bool = false
+        /// 批量时:有几个成了,几个挂了。
+        var succeeded: Int = 0
+        var failed: Int = 0
     }
 
     /// 喊停的把手 —— 父进程拿着它,用户按取消就调 `call()`。
@@ -72,13 +94,17 @@ enum WriteHelper {
     /// - Returns: 喊停的把手 —— 拿到之后随时能喊停。
     @discardableResult
     static func run(
-        image: URL,
-        device: String,
+        jobs: [Job],
         verify: Bool = true,
-        progress: @escaping (WritePhase, UInt64, UInt64) -> Void,
+        progress: @escaping (Progress) -> Void,
         completion: @escaping (Result) -> Void
     ) -> Cancel {
-        // 临时目录:信号文件、进度文件、结果文件、跑 helper 的脚本都在这儿。
+        guard !jobs.isEmpty else {
+            completion(Result(ok: false, phase: .failed, code: "needDevice"))
+            return Cancel(file: nil)
+        }
+
+        // 临时目录:信号文件、进度文件、结果文件、活儿清单、跑 helper 的脚本都在这儿。
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("osiso-write-\(UUID().uuidString)", isDirectory: true)
         do {
@@ -97,29 +123,70 @@ enum WriteHelper {
             DispatchQueue.global(qos: .userInitiated).async {
                 var written: UInt64 = 0
                 var total: UInt64 = 0
-                do {
-                    try Disk.write(
-                        image: image, device: device, verify: verify,
-                        shouldCancel: { token.isCancelled }
-                    ) { phase, w, t in
-                        written = w; total = t
-                        progress(phase, w, t)
+                var ok = true
+                var code = ""
+                var detail = ""
+                var cancelled = false
+                var succeeded = 0
+                var failed = 0
+
+                for (index, job) in jobs.enumerated() {
+                    do {
+                        try Disk.write(
+                            image: URL(fileURLWithPath: job.image),
+                            device: job.device,
+                            verify: verify,
+                            shouldCancel: { token.isCancelled }
+                        ) { phase, w, t in
+                            written = w; total = t
+                            progress(Progress(phase: phase, written: w, total: t,
+                                              jobIndex: index, jobCount: jobs.count,
+                                              label: job.label))
+                        }
+                        succeeded += 1
+                    } catch let e as DiskError {
+                        ok = false
+                        code = e.code
+                        detail = e.detail
+                        cancelled = e.code == "cancel"
+                        failed += 1
+                        if cancelled { break }
+                    } catch {
+                        ok = false
+                        code = "writeFailed"
+                        detail = error.localizedDescription
+                        failed += 1
                     }
-                    completion(Result(ok: true, phase: .done, written: written, total: total, verified: verify))
-                } catch let e as DiskError {
-                    completion(Result(ok: false, phase: .failed, written: written, total: total,
-                                      code: e.code, detail: e.detail, cancelled: e.code == "cancel"))
-                } catch {
-                    completion(Result(ok: false, phase: .failed, written: written, total: total,
-                                      code: "writeFailed", detail: error.localizedDescription))
                 }
+
+                completion(Result(ok: ok, phase: ok ? .done : .failed,
+                                  written: written, total: total,
+                                  code: code, detail: detail, cancelled: cancelled,
+                                  verified: verify && ok,
+                                  succeeded: succeeded, failed: failed))
             }
             return token
         }
 
-        runElevated(dir: dir, cancelPath: cancelPath, image: image, device: device,
-                    verify: verify, progress: progress, completion: completion)
+        runElevated(dir: dir, cancelPath: cancelPath, jobs: jobs, verify: verify,
+                    progress: progress, completion: completion)
         return token
+    }
+
+    /// 只烧一个 —— 直出那一条路用。
+    @discardableResult
+    static func run(
+        image: URL,
+        device: String,
+        verify: Bool = true,
+        progress: @escaping (WritePhase, UInt64, UInt64) -> Void,
+        completion: @escaping (Result) -> Void
+    ) -> Cancel {
+        run(jobs: [Job(image: image.path, device: device,
+                       label: "\(image.lastPathComponent) → \(device)")],
+            verify: verify,
+            progress: { p in progress(p.phase, p.written, p.total) },
+            completion: completion)
     }
 
     // MARK: 提权
@@ -127,10 +194,9 @@ enum WriteHelper {
     private static func runElevated(
         dir: URL,
         cancelPath: String,
-        image: URL,
-        device: String,
+        jobs: [Job],
         verify: Bool,
-        progress: @escaping (WritePhase, UInt64, UInt64) -> Void,
+        progress: @escaping (Progress) -> Void,
         completion: @escaping (Result) -> Void
     ) {
         let progressPath = dir.appendingPathComponent("progress.json").path
@@ -142,6 +208,13 @@ enum WriteHelper {
             try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: p)
         }
 
+        // 活儿清单 —— helper 按它来。一批活儿只提权一次。
+        let jobsPath = dir.appendingPathComponent("jobs.json").path
+        let jobsJSON = jobs.map { ["image": $0.image, "device": $0.device, "label": $0.label] }
+        if let data = try? JSONSerialization.data(withJSONObject: jobsJSON) {
+            try? data.write(to: URL(fileURLWithPath: jobsPath))
+        }
+
         guard let exe = Bundle.main.executableURL?.path else {
             completion(Result(ok: false, phase: .failed, code: "helperSetupFailed"))
             return
@@ -151,8 +224,7 @@ enum WriteHelper {
         let script = """
         #!/bin/sh
         OSISO_LANG='\(shellQuote(LangBox.shared.lang))' exec \(shellQuote(exe)) --write-helper \
-          --image \(shellQuote(image.path)) \
-          --device \(shellQuote(device)) \
+          --jobs \(shellQuote(jobsPath)) \
           --progress \(shellQuote(progressPath)) \
           --result \(shellQuote(resultPath)) \
           --cancel \(shellQuote(cancelPath)) \
@@ -189,14 +261,11 @@ enum WriteHelper {
             }
 
             // 盯着进度文件 —— helper 在另一个进程里,只能这么传消息。
-            var lastPhase = WritePhase.preparing
-            var lastWritten: UInt64 = 0
+            var last: Progress?
             while p.isRunning {
-                if let (phase, written, total) = readProgress(progressPath),
-                   phase != lastPhase || written != lastWritten {
-                    lastPhase = phase
-                    lastWritten = written
-                    progress(phase, written, total)
+                if let now = readProgress(progressPath), now != last {
+                    last = now
+                    progress(now)
                 }
                 Thread.sleep(forTimeInterval: 0.12)
             }
@@ -225,54 +294,80 @@ enum WriteHelper {
 
     /// 以 root 跑的那一段 —— 由 `main.swift` 的 `--write-helper` 分支调用。
     ///
-    /// **只做一件事**:把一个镜像写进一个指定的设备。
-    /// 退出码 0 = 成了。
+    /// **只做一件事**:把镜像写进指定的设备。一批活儿按清单来。
+    /// 退出码 0 = 全成了。
     @discardableResult
     static func runHelper(
-        image: String,
-        device: String,
+        jobsPath: String,
         progressPath: String,
         resultPath: String,
         cancelPath: String,
         verify: Bool
     ) -> Int32 {
-        var written: UInt64 = 0
-        var total: UInt64 = 0
-
         // 父进程建好这个文件就是喊停。
         let shouldCancel = { FileManager.default.fileExists(atPath: cancelPath) }
 
-        do {
-            try Disk.write(
-                image: URL(fileURLWithPath: image),
-                device: device,
-                verify: verify,
-                shouldCancel: shouldCancel
-            ) { phase, w, t in
-                written = w; total = t
-                writeJSON(["phase": phase.rawValue, "written": w, "total": t], to: progressPath)
+        var jobs: [Job] = []
+        if let data = FileManager.default.contents(atPath: jobsPath),
+           let raw = try? JSONSerialization.jsonObject(with: data) as? [[String: String]] {
+            jobs = raw.compactMap { dict in
+                guard let image = dict["image"], let device = dict["device"] else { return nil }
+                return Job(image: image, device: device, label: dict["label"] ?? "")
             }
-            writeJSON([
-                "ok": true, "phase": WritePhase.done.rawValue,
-                "written": written, "total": total, "code": "", "detail": "",
-                "cancelled": false, "verified": verify,
-            ], to: resultPath)
-            return 0
-        } catch let e as DiskError {
-            writeJSON([
-                "ok": false, "phase": WritePhase.failed.rawValue,
-                "written": written, "total": total, "code": e.code, "detail": e.detail,
-                "cancelled": e.code == "cancel", "verified": false,
-            ], to: resultPath)
-            return 1
-        } catch {
-            writeJSON([
-                "ok": false, "phase": WritePhase.failed.rawValue,
-                "written": written, "total": total, "code": "writeFailed",
-                "detail": error.localizedDescription, "cancelled": false, "verified": false,
-            ], to: resultPath)
+        }
+        guard !jobs.isEmpty else {
+            writeJSON(["ok": false, "phase": WritePhase.failed.rawValue, "code": "needDevice",
+                       "written": 0, "total": 0, "detail": "", "cancelled": false,
+                       "verified": false, "succeeded": 0, "failed": 0], to: resultPath)
             return 1
         }
+
+        var written: UInt64 = 0
+        var total: UInt64 = 0
+        var ok = true
+        var code = ""
+        var detail = ""
+        var cancelled = false
+        var succeeded = 0
+        var failed = 0
+
+        for (index, job) in jobs.enumerated() {
+            do {
+                try Disk.write(
+                    image: URL(fileURLWithPath: job.image),
+                    device: job.device,
+                    verify: verify,
+                    shouldCancel: shouldCancel
+                ) { phase, w, t in
+                    written = w; total = t
+                    writeJSON([
+                        "phase": phase.rawValue, "written": w, "total": t,
+                        "job": index, "jobs": jobs.count, "label": job.label,
+                    ], to: progressPath)
+                }
+                succeeded += 1
+            } catch let e as DiskError {
+                ok = false
+                code = e.code
+                detail = e.detail
+                cancelled = e.code == "cancel"
+                failed += 1
+                if cancelled { break }
+            } catch {
+                ok = false
+                code = "writeFailed"
+                detail = error.localizedDescription
+                failed += 1
+            }
+        }
+
+        writeJSON([
+            "ok": ok, "phase": (ok ? WritePhase.done : WritePhase.failed).rawValue,
+            "written": written, "total": total, "code": code, "detail": detail,
+            "cancelled": cancelled, "verified": verify && ok,
+            "succeeded": succeeded, "failed": failed,
+        ], to: resultPath)
+        return ok ? 0 : 1
     }
 
     // MARK: 文件
@@ -285,15 +380,20 @@ enum WriteHelper {
         rename(tmp, path)
     }
 
-    private static func readProgress(_ path: String) -> (WritePhase, UInt64, UInt64)? {
+    private static func readProgress(_ path: String) -> Progress? {
         guard let data = FileManager.default.contents(atPath: path),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let raw = obj["phase"] as? String,
               let phase = WritePhase(rawValue: raw)
         else { return nil }
-        let w = (obj["written"] as? NSNumber)?.uint64Value ?? 0
-        let t = (obj["total"] as? NSNumber)?.uint64Value ?? 0
-        return (phase, w, t)
+        return Progress(
+            phase: phase,
+            written: (obj["written"] as? NSNumber)?.uint64Value ?? 0,
+            total: (obj["total"] as? NSNumber)?.uint64Value ?? 0,
+            jobIndex: (obj["job"] as? NSNumber)?.intValue ?? 0,
+            jobCount: (obj["jobs"] as? NSNumber)?.intValue ?? 1,
+            label: (obj["label"] as? String) ?? ""
+        )
     }
 
     private static func readResult(_ path: String) -> Result? {
@@ -308,7 +408,9 @@ enum WriteHelper {
             code: (obj["code"] as? String) ?? "",
             detail: (obj["detail"] as? String) ?? "",
             cancelled: (obj["cancelled"] as? Bool) ?? false,
-            verified: (obj["verified"] as? Bool) ?? false
+            verified: (obj["verified"] as? Bool) ?? false,
+            succeeded: (obj["succeeded"] as? NSNumber)?.intValue ?? 0,
+            failed: (obj["failed"] as? NSNumber)?.intValue ?? 0
         )
     }
 

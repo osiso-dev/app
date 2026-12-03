@@ -321,7 +321,7 @@ struct MCPServer {
                 let page: FlasherModel.Page = {
                     switch pageName {
                     case "library": return .library
-                    default: return .flow
+                    default: return .direct
                     }
                 }()
                 return renderUI(model: model, downloads: downloads, page: page, to: path)

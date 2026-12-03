@@ -39,12 +39,12 @@ final class osisoUITests: XCTestCase {
 
     func testTopBarHasFlowAndLibrary() {
         let app = launch()
-        XCTAssertTrue(app.buttons["top.library"].waitForExistence(timeout: 10),
+        XCTAssertTrue(app.buttons["tab.library"].waitForExistence(timeout: 10),
                       "顶栏要有「镜像库」")
 
         // 进到镜像库之后,顶栏要有一个「回流程」的入口。
-        app.buttons["top.library"].click()
-        XCTAssertTrue(app.buttons["top.flow"].waitForExistence(timeout: 10),
+        app.buttons["tab.library"].click()
+        XCTAssertTrue(app.buttons["tab.direct"].waitForExistence(timeout: 10),
                       "镜像库页顶栏要有回流程的入口")
     }
 
@@ -52,7 +52,7 @@ final class osisoUITests: XCTestCase {
 
     func testLibraryListsImages() {
         let app = launch()
-        app.buttons["top.library"].click()
+        app.buttons["tab.library"].click()
 
         let search = app.textFields["library.search"]
         XCTAssertTrue(search.waitForExistence(timeout: 10), "镜像库要有搜索框")
@@ -66,7 +66,7 @@ final class osisoUITests: XCTestCase {
 
     func testFilterNarrowsResults() {
         let app = launch()
-        app.buttons["top.library"].click()
+        app.buttons["tab.library"].click()
 
         let row = app.buttons["library.row.desktop-amd64.iso"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))

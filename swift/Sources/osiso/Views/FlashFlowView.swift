@@ -14,17 +14,28 @@ struct FlashFlowView: View {
     @Environment(DownloadCenter.self) private var downloads
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                FlowStepImage(model: model, onPick: {
-                    model.pickingLibrary = true
-                })
-                FlowStepDrive(model: model)
-                FlowStepBurn(model: model)
+        // **两栏** —— 左边「选什么」,右边「要做什么 / 正在做什么」。
+        //
+        // 之前是三步竖着堆在一条 860 宽的窄列里:横向空着,纵向却要滚动,
+        // 而唯一会毁掉东西的按钮偏偏在最底下,得滚才看得见。
+        HStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    FlowStepImage(model: model, onPick: {
+                        model.pickingLibrary = true
+                    })
+                    FlowStepDrive(model: model)
+                }
+                .padding(20)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(22)
-            .frame(maxWidth: 860, alignment: .leading)
-            .frame(maxWidth: .infinity)
+
+            Divider().overlay(Color.line)
+
+            // 动作面板**常驻右侧** —— 不用滚。
+            BurnPanel(model: model)
+                .frame(width: 372)
+                .background(Color.panel.opacity(0.45))
         }
         .background(Color.bg)
         .sheet(isPresented: Binding(
@@ -297,65 +308,131 @@ struct FlowDriveRow: View {
     }
 }
 
-// MARK: - ③ 刻录
+// MARK: - ③ 刻录(右侧的动作面板)
 
-/// 第三步:写盘。
-struct FlowStepBurn: View {
+/// 右侧常驻的动作面板 —— **要做什么 / 正在做什么**。
+///
+/// 之前这三步是竖着堆的,刻录在最底下。现在它固定在右边,
+/// 选镜像、选盘的时候它就在那儿看着,不用滚。
+struct BurnPanel: View {
     let model: FlasherModel
 
     var body: some View {
-        FlowStep(number: 3, title: L.t("flow.step.burn"), hint: L.t("flow.step.burn.hint")) {
+        VStack(alignment: .leading, spacing: 14) {
+            header
+
             switch model.flash {
             case .done:
-                VStack(alignment: .leading, spacing: 9) {
-                    HStack(spacing: 9) {
-                        // 没校验过就不给那个"打勾的章" —— 绿勾意味着"验过了"。
-                        Image(systemName: model.flashVerified ? "checkmark.seal.fill" : "exclamationmark.circle.fill")
-                            .font(.system(size: 20))
-                            .foregroundColor(model.flashVerified ? Color.ok : Color.warn)
-                        Text(model.flashVerified ? L.t("fl.done") : L.t("fl.done.unverified"))
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(Color.ink)
-                    }
-                    if !model.flashVerified {
-                        Text(L.t("fl.done.unverified.hint"))
-                            .font(.system(size: 11))
-                            .foregroundColor(Color.warn)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Bar(fraction: 1, tint: model.flashVerified ? .ok : .warn, height: 8)
-                    Button {
-                        model.goHome()
-                    } label: {
-                        Text(L.t("fl.home"))
-                    }
-                    .buttonStyle(PrimaryStyle())
-                }
+                finished
             case .failed(let message):
-                VStack(alignment: .leading, spacing: 9) {
-                    HStack(spacing: 9) {
-                        Image(systemName: "xmark.octagon.fill")
-                            .font(.system(size: 20))
-                            .foregroundColor(Color.danger)
-                        Text(L.t("fl.fail"))
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(Color.ink)
-                    }
-                    Text(message)
-                        .font(.system(size: 12))
-                        .foregroundColor(Color.ink2)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Button {
-                        model.flash = .idle
-                        model.startFlash()
-                    } label: {
-                        Text(L.t("nav.retry"))
-                    }
-                    .buttonStyle(PrimaryStyle())
-                }
+                failed(message)
             default:
                 BurnAction(model: model)
             }
+        }
+        .padding(20)
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    // MARK: 头
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(L.t("flow.step.burn"))
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundColor(Color.ink)
+            Text(L.t("flow.step.burn.hint"))
+                .font(.system(size: 12))
+                .foregroundColor(Color.ink3)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    // MARK: 要烧的是什么
+
+    /// **写之前把目标摆出来** —— 型号、路径、容量。
+    /// 认盘靠的是这些,不是型号那一个词。
+    @ViewBuilder
+    private var target: some View {
+        if let dev = model.selectedDevice {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 7) {
+                    Image(systemName: "externaldrive.fill")
+                        .font(.system(size: 12))
+                        .foregroundColor(Color.accent)
+                    Text(dev.model)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(Color.ink)
+                        .lineLimit(1)
+                }
+                Text("\(dev.path) · \(dev.sizeText)")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundColor(Color.ink3)
+            }
+            .padding(11)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 9).fill(Color.card))
+            .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.line))
+        } else {
+            Text(L.t("flow.need.drive"))
+                .font(.system(size: 12))
+                .foregroundColor(Color.ink3)
+                .padding(11)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 9).stroke(Color.line))
+        }
+    }
+
+    // MARK: 各种状态
+
+    private var finished: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 9) {
+                // 没校验过就不给那个"打勾的章" —— 绿勾意味着"验过了"。
+                Image(systemName: model.flashVerified ? "checkmark.seal.fill" : "exclamationmark.circle.fill")
+                    .font(.system(size: 20))
+                    .foregroundColor(model.flashVerified ? Color.ok : Color.warn)
+                Text(model.flashVerified ? L.t("fl.done") : L.t("fl.done.unverified"))
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(Color.ink)
+            }
+            if !model.flashVerified {
+                Text(L.t("fl.done.unverified.hint"))
+                    .font(.system(size: 12))
+                    .foregroundColor(Color.warn)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Bar(fraction: 1, tint: model.flashVerified ? .ok : .warn, height: 8)
+            Button {
+                model.goHome()
+            } label: {
+                Text(L.t("fl.home"))
+            }
+            .buttonStyle(PrimaryStyle())
+        }
+    }
+
+    private func failed(_ message: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 9) {
+                Image(systemName: "xmark.octagon.fill")
+                    .font(.system(size: 20))
+                    .foregroundColor(Color.danger)
+                Text(L.t("fl.fail"))
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(Color.ink)
+            }
+            Text(message)
+                .font(.system(size: 12))
+                .foregroundColor(Color.ink2)
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                model.flash = .idle
+                model.startFlash()
+            } label: {
+                Text(L.t("nav.retry"))
+            }
+            .buttonStyle(PrimaryStyle())
         }
     }
 }
