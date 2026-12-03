@@ -33,7 +33,13 @@ TARGET="${1:-$(uname -m)}"
 echo "==> swift build -c release ($TARGET)"
 if [ "$TARGET" = "universal" ]; then
   swift build -c release --arch arm64 --arch x86_64
-  BIN="$ROOT/.build/apple/Products/Release/$NAME"
+  # 通用二进制落在哪儿,SwiftPM 的版本之间不一样:
+  # 新的放 .build/apple/Products/Release/,老的放 .build/out/Products/Release/。
+  # 两个都找一遍 —— 找不到再说,别报一个错路径。
+  for cand in "$ROOT/.build/apple/Products/Release/$NAME" "$ROOT/.build/out/Products/Release/$NAME"; do
+    [ -f "$cand" ] && { BIN="$cand"; break; }
+  done
+  BIN="${BIN:-$ROOT/.build/apple/Products/Release/$NAME}"
   ARCH=universal
 else
   swift build -c release
