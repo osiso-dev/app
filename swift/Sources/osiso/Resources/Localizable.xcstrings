@@ -1304,22 +1304,6 @@
         }
       }
     },
-    "flow.title": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "刻录"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Flash"
-          }
-        }
-      }
-    },
     "flow.step.image": {
       "localizations": {
         "zh-Hans": {

@@ -61,6 +61,10 @@ def code_keys():
     prefixes = set()
     arrays = set()
     patterns = set()
+    # `var key: String { case .direct: return "tab.direct" ... }` ——
+    # 这种"字面量藏在 key 属性里"的写法,靠 `L.t(page.key)` 用。
+    key_returns = re.compile(
+        r'var\s+key\s*:\s*String\s*\{(.*?)\n\s*\}', re.DOTALL)
 
     literal = re.compile(r'L\.t\(\s*"([^"]+)"')
     # 前缀式:字面量 + 变量 —— 常见写法是先把前缀拼好再 L.t(key)
@@ -78,6 +82,13 @@ def code_keys():
             with open(os.path.join(base, name), encoding="utf-8") as f:
                 text = f.read()
             found.update(literal.findall(text))
+            # key 属性里 return 的字面量 ——
+            # 只收**本身就像 key 的**(带点),`"catalog"` 这种是后缀,
+            # 真正的 key 是 `L.t("lib.tab.\(tab.key)")` 拼出来的。
+            for block in key_returns.findall(text):
+                for v in quoted.findall(block):
+                    if keyish.match(v):
+                        found.add(v)
             prefixes.update(prefix.findall(text))
             # 插值式:L.t("lib.tab.\(tab.key)") —— 前缀那一段算一族
             for lit in literal.findall(text):
@@ -132,7 +143,8 @@ def main():
     if cmd == "check":
         used = code_keys()
         have = set(cat["strings"])
-        missing = sorted(used - have)
+        # 插值拼出来的("lib.tab.\(tab.key)")不是 key,前缀那一条已经算过了
+        missing = sorted(k for k in used - have if "\\(" not in k)
         unused = sorted(have - used)
         for k in missing:
             print("代码里用了,目录里没有:", k)
