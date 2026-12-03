@@ -211,6 +211,34 @@ final class SafetyTests: XCTestCase {
         }
     }
 
+    // MARK: - 检查要真的跑起来
+
+    /// **选完本地文件,检查必须跑过** —— 不然「刻录」永远按不动。
+    ///
+    /// 以前 `runCheck` 只有 MCP 调过,界面上没人调 ——
+    /// 于是 check 一直停在 `.idle`,`startFlash` 直接拒绝,
+    /// 而界面**什么都不显示**(errorText 只设不显示)。
+    @MainActor
+    func testChoosingALocalFileRunsTheCheck() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("osiso-check-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("x.img")
+        try Data(repeating: 0, count: 4096).write(to: file)
+
+        let model = FlasherModel()
+        let dl = DownloadCenter()          // 强引用 —— model 那份是 weak
+        model.downloads = dl
+        model.devices = [makeDevice(id: 0)]
+        model.deviceIndex = 0
+
+        model.chooseLocal(url: file)
+
+        XCTAssertEqual(model.check, .ok, "本地文件选完就该通过检查")
+        XCTAssertTrue(model.readyToBurn, "本地文件 + 盘 → 刻录按钮必须是能按的")
+    }
+
     // MARK: - 刻录按钮
 
     /// **选了本地文件,刻录按钮必须是能按的。**

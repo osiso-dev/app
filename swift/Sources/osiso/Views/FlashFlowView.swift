@@ -97,6 +97,11 @@ struct FlowStepImage: View {
                         FlowDownloadProgress(item: nil) {}
                     }
                 }
+                // 下载状态变了 —— 让"检查"跟着走:
+                // 下完了 → 校验 → 可以烧。
+                .onChange(of: downloads.item(image.fileName)?.phase) { _, _ in
+                    model.syncCheck(with: downloads)
+                }
             } else {
                 HStack(spacing: 12) {
                     Button {
@@ -320,6 +325,23 @@ struct BurnPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             header
+
+            // **出了什么事要说出来** —— 以前 errorText 只设不显示,
+            // 用户对着一个按不动的按钮,什么都不知道。
+            if !model.errorText.isEmpty, model.flash != .running {
+                HStack(alignment: .top, spacing: 7) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11))
+                        .foregroundColor(Color.danger)
+                    Text(model.errorText)
+                        .font(.system(size: 12))
+                        .foregroundColor(Color.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 9).fill(Color.danger.opacity(0.12)))
+            }
 
             switch model.flash {
             case .done:

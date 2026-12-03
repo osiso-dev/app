@@ -282,8 +282,9 @@ struct LibraryDetail: View {
                 LibraryDetailAction(
                     cached: model.cachedNames.contains(pair.file.fileName),
                     onUse: {
+                        // choose() 里面已经 refreshCheck() 了 ——
+                        // 缓存里有就校验,没有就下载。别再起一次下载。
                         model.choose(release: pair.release, file: pair.file)
-                        model.startDownloadIfNeeded(downloads)
                         if mode == .picker { model.dismissLibrary() }
                     }
                 )

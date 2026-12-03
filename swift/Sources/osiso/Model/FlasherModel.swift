@@ -427,6 +427,7 @@ final class FlasherModel {
         )
         errorText = ""
         check = .idle
+        refreshCheck()
     }
 
     /// 排好的下载地址 —— 用户挑过的源排最前面,其余按目录的优先级。
@@ -469,6 +470,7 @@ final class FlasherModel {
         )
         errorText = ""
         check = .idle
+        refreshCheck()
     }
 
     /// 用缓存里已经下好的那个。
@@ -485,6 +487,7 @@ final class FlasherModel {
         )
         errorText = ""
         check = .idle
+        refreshCheck()
     }
 
     /// 历史里再来一次。
@@ -613,6 +616,8 @@ final class FlasherModel {
         }
         deviceIndex = index
         errorText = ""
+        // 换了盘,装不装得下要重算。
+        refreshCheck()
     }
 
     var selectedDevice: Device? {
@@ -745,6 +750,18 @@ final class FlasherModel {
 
     /// 能不能进刻录那一步。
     var readyToFlash: Bool { check == .ok && fits }
+
+    /// 选完镜像、选完盘之后 —— **跑一遍检查。**
+    ///
+    /// **以前这个只有 MCP 调过**(`runCheck`),界面上没人调 ——
+    /// 于是「镜像早就在缓存里」的用户(check 一直停在 `.idle`)
+    /// **永远点不动刻录,而且界面还不告诉他为什么**。
+    ///
+    /// 下载中的镜像另有一路:`syncCheck` 跟着下载进度走,下完自己变成 `.ok`。
+    func refreshCheck() {
+        guard let downloads else { return }
+        runCheck(downloads: downloads)
+    }
 
     /// 「刻录」那个按钮能不能按 —— **界面的根据在这,不在视图里。**
     ///
