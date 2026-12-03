@@ -765,13 +765,11 @@ final class FlasherModel {
 
     /// 「刻录」那个按钮能不能按 —— **界面的根据在这,不在视图里。**
     ///
-    /// 注意 `imageReady`,不是 `cachedNames.contains(fileName)` ——
-    /// **本地选的文件从来不在缓存里**,拿缓存去判断的话,
-    /// 选了本地文件的用户会永远看到一个按不动的按钮(而且不告诉你为什么)。
-    var readyToBurn: Bool {
-        chosen != nil && selectedDevice != nil && fits
-            && imageReady && targetIssue == nil
-    }
+    /// **只有一条规矩**:`notReadyReason` 是 nil 就说明没有拦着的东西。
+    /// 以前这里是另一套判断(而且两套会打架 ——
+    /// 按钮亮着,但 `startFlash` 自己那套判断又不让烧,
+    /// 于是「按了没反应」)。现在合成一条,不可能自相矛盾。
+    var readyToBurn: Bool { notReadyReason == nil }
 
     /// 现在还不能烧的话,**为什么**。
     ///
@@ -795,6 +793,12 @@ final class FlasherModel {
         }
     }
 
+    /// 开始写之前最后一道 —— **跟按钮用的是同一条规矩**。
+    func burnGuard() -> String? {
+        if let r = notReadyReason { return r }
+        return nil
+    }
+
     // MARK: 刻录
 
     /// 开始写入。立刻返回,进度靠 `flashStatus` 查。
@@ -814,8 +818,9 @@ final class FlasherModel {
             errorText = L.t("err.needDevice")
             return false
         }
-        guard readyToFlash else {
-            errorText = notReadyReason ?? L.t("chk.fit.no")
+        // **跟按钮用同一条判断** —— 以前两边各判各的,会打架。
+        if let reason = burnGuard() {
+            errorText = reason
             return false
         }
         // 压缩包不解压 —— 写进去的是压缩流,盘起不来。别让用户白折腾。
@@ -1016,6 +1021,9 @@ final class FlasherModel {
             "total": flashTotal,
             // 写到哪一步了 —— 写 / 落盘 / 校验 是三件事。
             "phase": flashPhase.rawValue,
+            // 能不能开烧 —— agent 该先问这个,而不是点了没反应。
+            "ready": readyToBurn,
+            "not_ready_reason": notReadyReason ?? "",
             // **校验真的跑了吗** —— 没跑就不能说成功。
             "verified": flashVerified,
             // 目标盘有没有被模型层挡住 —— agent 看到的跟界面看到的是同一份。

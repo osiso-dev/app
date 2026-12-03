@@ -30,6 +30,9 @@ struct MCPServer {
 
         let model = MainActor.assumeIsolated { FlasherModel() }
         let downloads = MainActor.assumeIsolated { DownloadCenter() }
+        // **模型得知道下载中心是谁** —— 检查(选完镜像跑一遍)要用它。
+        // 以前没给,于是 MCP 这条路上的检查从来跑不起来。
+        MainActor.assumeIsolated { model.downloads = downloads }
 
         let server = MCPServer(model: model, downloads: downloads)
         DispatchQueue.global(qos: .userInitiated).async {
