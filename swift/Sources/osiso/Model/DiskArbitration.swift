@@ -113,6 +113,12 @@ final class DiskWatcher {
     var onChange: (() -> Void)?
 
     private var session: DASession?
+    /// 合并用的句柄 —— 见 `scheduleRefresh()`。
+    private var pending: DispatchWorkItem?
+    /// **已经知道的盘** —— 用来分辨「真变了」和「又提了一遍」。
+    private var known: Set<String> = []
+    /// 还在听吗。
+    private var active = false
 
     private init() {}
 
@@ -120,30 +126,65 @@ final class DiskWatcher {
     func start() {
         guard session == nil, let s = DA.session else { return }
 
-        DARegisterDiskAppearedCallback(s, nil, { _, _ in
-            DiskWatcher.shared.notify()
+        DARegisterDiskAppearedCallback(s, nil, { disk, _ in
+            DiskWatcher.shared.appeared(disk)
         }, nil)
-        DARegisterDiskDisappearedCallback(s, nil, { _, _ in
-            DiskWatcher.shared.notify()
+        DARegisterDiskDisappearedCallback(s, nil, { disk, _ in
+            DiskWatcher.shared.disappeared(disk)
         }, nil)
 
         // 挂在主 runloop 上 —— 回调就在主线程,不用再切一次。
         DASessionScheduleWithRunLoop(s, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
         session = s
+        active = true
     }
 
     /// 不听了。
+    ///
+    /// DiskArbitration 的回调注销不了(注册时不能传 nil),
+    /// 所以用 `active` 挡 —— 回调还会来,但不理。
     func stop() {
-        guard let s = session else { return }
-        DASessionScheduleWithRunLoop(s, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+        active = false
+        onChange = nil
+        pending?.cancel()
         session = nil
     }
 
-    private func notify() {
-        // 回调是从 runloop 来的,已经在主线程;
-        // 但延后一拍 —— 让系统先把这次插拔的挂载信息落定,再重新列。
-        DispatchQueue.main.async { [weak self] in
+    /// 来了一个盘。
+    private func appeared(_ disk: DADisk) {
+        guard active else { return }
+        guard let name = DADiskGetBSDName(disk).map({ String(cString: $0) }) else { return }
+        // **已经知道的 —— 当没看见。**
+        //
+        // DiskArbitration 在会话建立时会把**每个已存在的盘**重播一遍
+        // (实测 31 个,全在 1 毫秒内)。更麻烦的是:我们自己查盘
+        // (`DA.info()` 里 `DADiskCreateFromBSDName`)也可能再触发一次回调 ——
+        // 不挡掉的话就是「刷盘 → 触发回调 → 再刷盘」,自己跟自己较劲。
+        guard !known.contains(name) else { return }
+        known.insert(name)
+        scheduleRefresh()
+    }
+
+    /// 少了一个盘。
+    private func disappeared(_ disk: DADisk) {
+        guard active else { return }
+        guard let name = DADiskGetBSDName(disk).map({ String(cString: $0) }) else { return }
+        guard known.remove(name) != nil else { return }
+        scheduleRefresh()
+    }
+
+    /// 合并:等安静了再刷一次。
+    ///
+    /// 一次刷新要起好几个 `diskutil` 进程,主线程上跑。
+    /// 插盘拔盘是低频事件,慢 0.3 秒没人会察觉;
+    /// 但一次插拔可能带来**几十个**回调,一次一个就够呛了。
+    private func scheduleRefresh() {
+        pending?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.pending = nil
             self?.onChange?()
         }
+        pending = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
     }
 }
