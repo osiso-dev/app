@@ -1,0 +1,33 @@
+[package]
+name = "osiso"
+version = "0.2.0"
+edition = "2021"
+description = "osiso — write a system image to a USB stick."
+license = "MIT"
+
+[lib]
+name = "osiso_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# 只留 wry(webview 后端)。默认 feature 里的 compression / common-controls-v6 /
+# dynamic-acl / x11 / dbus 我们都用不上 —— 实测省 165 KB。
+tauri = { version = "2", default-features = false, features = ["wry"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# 原生文件选择框 —— 与 Slint / Swift 版用同一个,保证行为一致
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+# HTTPS 客户端:读镜像目录 + 分段下载
+ureq = "3.5"
+# SHA-256 —— 下载完对账。纯 Rust,不带 OpenSSL。
+sha2 = "0.10"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

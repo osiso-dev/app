@@ -1,0 +1,4 @@
+.build/
+pack/
+dist/
+.DS_Store

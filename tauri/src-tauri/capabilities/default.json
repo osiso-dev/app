@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "默认权限 —— 只用 core,不用插件(文件对话框在 Rust 侧用 rfd)",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

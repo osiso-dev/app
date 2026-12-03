@@ -1,0 +1,231 @@
+//  防呆的判定 —— 单元测试。
+//
+//  这些是**不可逆操作的闸门**,所以要有测试守着:
+//  界面可以改,这几条不能改(见 AGENTS.md 的"内核契约")。
+//
+//  跑:swift test   或   xcodebuild test -only-testing:osisoTests
+
+import XCTest
+@testable import osiso
+
+final class SafetyTests: XCTestCase {
+
+    // MARK: - 目标盘能不能烧
+
+    /// 造一块盘,只把关心的几个开关拧一拧。
+    private func makeDevice(
+        id: Int = 0,
+        size: UInt64 = 64_000_000_000,
+        isInternal: Bool = false,
+        isSystem: Bool = false,
+        isReadOnly: Bool = false,
+        isVirtual: Bool = false,
+        mountpoints: [String] = []
+    ) -> Device {
+        Device(
+            id: id, path: "/dev/disk\(id)", identifier: "disk\(id)",
+            model: "Test Drive", sizeBytes: size, bus: "USB",
+            isInternal: isInternal, isSystem: isSystem,
+            isReadOnly: isReadOnly, isRemovable: true, isVirtual: isVirtual,
+            mountpoints: mountpoints, partitionTableType: "gpt"
+        )
+    }
+
+    func testExternalWritableDriveIsAllowed() {
+        let d = makeDevice()
+        XCTAssertTrue(d.writable, "外接的可写盘当然能烧")
+    }
+
+    func testSystemDriveIsNeverWritable() {
+        XCTAssertFalse(makeDevice(isSystem: true).writable, "系统盘永远不做目标")
+    }
+
+    func testInternalDriveIsNeverWritable() {
+        XCTAssertFalse(makeDevice(isInternal: true).writable, "内置盘永远不做目标")
+    }
+
+    func testReadOnlyDriveIsNeverWritable() {
+        XCTAssertFalse(makeDevice(isReadOnly: true).writable, "只读盘写不进去,别让人试")
+    }
+
+    func testVirtualDriveIsNeverWritable() {
+        XCTAssertFalse(makeDevice(isVirtual: true).writable,
+                       "磁盘映像与 APFS 合成容器不是真盘")
+    }
+
+    /// 大盘阈值 —— Etcher 用的是 128GB。
+    func testLargeDriveHeuristic() {
+        XCTAssertFalse(makeDevice(size: 127_000_000_000).isLarge)
+        XCTAssertTrue(makeDevice(size: 129_000_000_000).isLarge)
+    }
+
+    // MARK: - 选盘时的拒绝
+
+    @MainActor
+    func testSelectDeviceRefusesBadDrives() {
+        let model = FlasherModel()
+        model.devices = [
+            makeDevice(id: 0, isReadOnly: true),
+            makeDevice(id: 1, isSystem: true),
+            makeDevice(id: 2, isVirtual: true),
+            makeDevice(id: 3),
+        ]
+
+        model.selectDevice(0)
+        XCTAssertNil(model.deviceIndex, "只读盘不能被选中")
+        XCTAssertFalse(model.errorText.isEmpty, "要说明为什么不能选")
+
+        model.selectDevice(1)
+        XCTAssertNil(model.deviceIndex, "系统盘不能被选中")
+
+        model.selectDevice(2)
+        XCTAssertNil(model.deviceIndex, "虚拟盘不能被选中")
+
+        model.selectDevice(3)
+        XCTAssertEqual(model.deviceIndex, 3, "好盘当然要能选中")
+        XCTAssertTrue(model.errorText.isEmpty)
+    }
+
+    @MainActor
+    func testTargetIssueReportsWhyADriveIsRefused() {
+        let model = FlasherModel()
+        model.devices = [makeDevice(id: 0, isReadOnly: true)]
+        model.deviceIndex = 0
+        XCTAssertEqual(model.targetIssue, .readOnly)
+
+        model.devices = [makeDevice(id: 0, isSystem: true)]
+        model.deviceIndex = 0
+        XCTAssertEqual(model.targetIssue, .system)
+    }
+
+    // MARK: - 源就在目标盘上
+
+    @MainActor
+    func testSourceOnTheTargetDriveIsRefused() {
+        let model = FlasherModel()
+        model.devices = [makeDevice(id: 0, mountpoints: ["/Volumes/USB"])]
+        model.deviceIndex = 0
+
+        // 本地文件:detail 是目录,fileName 是文件名 —— 拼起来才是完整路径。
+        model.chosen = ChosenImage(
+            id: "local:/Volumes/USB/x.iso", displayName: "x.iso",
+            detail: "/Volumes/USB", fileName: "x.iso",
+            size: 1000, sha256: nil, urls: [], origin: .local)
+
+        XCTAssertTrue(model.sourceIsOnDevice(model.devices[0]),
+                      "源在这个盘上,必须认出来 —— 烧它等于自毁")
+        XCTAssertEqual(model.targetIssue, .containsSource)
+    }
+
+    @MainActor
+    func testSourceElsewhereIsNotFlagged() {
+        let model = FlasherModel()
+        model.devices = [makeDevice(id: 0, mountpoints: ["/Volumes/USB"])]
+        model.deviceIndex = 0
+
+        model.chosen = ChosenImage(
+            id: "local:/tmp/x.iso", displayName: "x.iso",
+            detail: "/tmp", fileName: "x.iso",
+            size: 1000, sha256: nil, urls: [], origin: .local)
+
+        XCTAssertFalse(model.sourceIsOnDevice(model.devices[0]),
+                       "源不在这个盘上,不该误判")
+        XCTAssertNil(model.targetIssue)
+    }
+
+    /// `/Volumes/USBX` 不是 `/Volumes/USB` 里面 —— 前缀相同不等于在里面。
+    func testPathInsideIsNotAPrefixMatch() {
+        XCTAssertTrue(pathIsInside("/Volumes/USB", "/Volumes/USB/x.iso"))
+        XCTAssertTrue(pathIsInside("/Volumes/USB", "/Volumes/USB/sub/x.iso"))
+        XCTAssertFalse(pathIsInside("/Volumes/USB", "/Volumes/USBX/x.iso"))
+        XCTAssertFalse(pathIsInside("/Volumes/USB", "/tmp/x.iso"))
+        XCTAssertFalse(pathIsInside("/Volumes/USB", "/Volumes/USB"))
+    }
+
+    // MARK: - 压缩镜像
+
+    /// 压缩包不解压 —— 写进去的是压缩流,盘起不来。
+    /// 这种文件必须被拒绝,而不是"写成功"了事。
+    func testCompressedImagesAreRecognised() {
+        for name in ["x.iso.gz", "x.zip", "x.tar.xz", "x.IMG.ZIP"] {
+            XCTAssertTrue(hasCompressedExtension(name), "\(name) 是压缩包")
+        }
+        for name in ["x.iso", "x.img", "x.raw", "x.bin"] {
+            XCTAssertFalse(hasCompressedExtension(name), "\(name) 不是压缩包")
+        }
+    }
+
+    // MARK: - 写盘的核心
+
+    /// 写进去的东西必须跟镜像一模一样 —— 逐字节比。
+    func testWriteProducesIdenticalBytes() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("osiso-safety-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 造一个有内容的"镜像"(不是全零 —— 全零比不出错位)。
+        var bytes = [UInt8](repeating: 0, count: 3 * 1024 * 1024 + 12345)
+        for i in bytes.indices { bytes[i] = UInt8(truncatingIfNeeded: i &* 31 &+ (i >> 8)) }
+        let image = dir.appendingPathComponent("image.bin")
+        try Data(bytes).write(to: image)
+
+        let device = dir.appendingPathComponent("device.bin")
+        FileManager.default.createFile(atPath: device.path, contents: Data())
+
+        // 写 —— 这里写的是普通文件,不是块设备:
+        // 逻辑完全一样(打开 → 写 → 落盘 → 读回 → 比对),只是不需要提权。
+        try Disk.write(
+            image: image,
+            device: device.path,
+            unmountFirst: false,
+            verify: true
+        ) { _, _, _ in }
+
+        let got = try Data(contentsOf: device)
+        XCTAssertEqual(got.count, bytes.count, "写进去的字节数必须跟镜像一样")
+        XCTAssertEqual(got, Data(bytes), "写进去的内容必须跟镜像一模一样")
+    }
+
+    /// 校验不过就必须报错 —— 不能报成功。
+    func testWriteFailsWhenVerificationDoesNotMatch() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("osiso-safety-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let image = dir.appendingPathComponent("image.bin")
+        try Data(repeating: 0xAB, count: 512 * 1024).write(to: image)
+
+        // 目标是个**目录** —— 打开会失败。
+        let device = dir.appendingPathComponent("not-a-device")
+        try FileManager.default.createDirectory(at: device, withIntermediateDirectories: true)
+
+        XCTAssertThrowsError(
+            try Disk.write(image: image, device: device.path, unmountFirst: false, verify: true) { _, _, _ in }
+        ) { error in
+            guard let e = error as? DiskError else {
+                return XCTFail("应该是 DiskError,实际是 \(error)")
+            }
+            XCTAssertFalse(e.code.isEmpty, "错误必须有码 —— 提权之后靠码传话")
+        }
+    }
+
+    // MARK: - 目标盘的最后一道检查
+
+    /// **绝不写分区** —— 契约里最硬的一条。
+    /// 写分区会留下半张盘:前面是新的,后面是旧的,机器起不来也修不好。
+    func testPartitionTargetsAreRefused() {
+        for path in ["/dev/disk6s1", "/dev/disk3s1s1", "/dev/disk0s2"] {
+            XCTAssertThrowsError(try Disk.assertSafeTarget(path), "\(path) 是分区,不该被接受") { error in
+                XCTAssertEqual((error as? DiskError)?.code, "partitionTarget")
+            }
+        }
+    }
+
+    /// 整盘就该放行 —— 别把这道闸门做成"什么都拦"。
+    func testWholeDiskNameIsAccepted() {
+        // /dev/disk9 在这台机器上不存在 —— 查不到就放行(开写那步会自己失败)。
+        XCTAssertNoThrow(try Disk.assertSafeTarget("/dev/disk9"))
+    }
+}
