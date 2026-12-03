@@ -443,11 +443,7 @@ struct BurnAction: View {
     /// 破坏性写入之前要确认一次。
     @State private var confirming = false
 
-    private var ready: Bool {
-        model.chosen != nil && model.selectedDevice != nil && model.fit == true
-            && model.cachedNames.contains(model.chosen?.fileName ?? "")
-            && model.targetIssue == nil
-    }
+    private var ready: Bool { model.readyToBurn }
 
     /// 为什么还不能烧 —— 说清楚差什么。
     private var reason: String? {

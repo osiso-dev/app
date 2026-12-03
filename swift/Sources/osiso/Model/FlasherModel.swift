@@ -746,6 +746,16 @@ final class FlasherModel {
     /// 能不能进刻录那一步。
     var readyToFlash: Bool { check == .ok && fits }
 
+    /// 「刻录」那个按钮能不能按 —— **界面的根据在这,不在视图里。**
+    ///
+    /// 注意 `imageReady`,不是 `cachedNames.contains(fileName)` ——
+    /// **本地选的文件从来不在缓存里**,拿缓存去判断的话,
+    /// 选了本地文件的用户会永远看到一个按不动的按钮(而且不告诉你为什么)。
+    var readyToBurn: Bool {
+        chosen != nil && selectedDevice != nil && fits
+            && imageReady && targetIssue == nil
+    }
+
     /// 现在还不能烧的话,**为什么**。
     ///
     /// nil = 可以烧了。
@@ -757,6 +767,7 @@ final class FlasherModel {
         if chosen == nil { return L.t("flow.need.image") }
         if selectedDevice == nil { return L.t("flow.need.drive") }
         if fit == false { return L.t("chk.fit.no") }
+        if !imageReady { return L.t("flow.wait.download") }
         switch check {
         case .idle: return L.t("flow.preparing")
         case .tooBig: return L.t("chk.fit.no")

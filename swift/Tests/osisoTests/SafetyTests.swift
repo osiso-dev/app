@@ -211,6 +211,45 @@ final class SafetyTests: XCTestCase {
         }
     }
 
+    // MARK: - 刻录按钮
+
+    /// **选了本地文件,刻录按钮必须是能按的。**
+    ///
+    /// 曾经是按不动的,而且**不告诉你为什么** ——
+    /// 因为按钮的判断用了「镜像在不在缓存里」,
+    /// 而**本地选的文件从来不在缓存里**。
+    @MainActor
+    func testLocalImageMakesTheBurnButtonLive() {
+        let model = FlasherModel()
+        model.devices = [makeDevice(id: 0)]
+        model.deviceIndex = 0
+        model.chosen = ChosenImage(
+            id: "local:/tmp/x.img", displayName: "x.img", detail: "/tmp",
+            fileName: "x.img", size: 1000, sha256: nil, urls: [], origin: .local)
+        model.check = .ok
+
+        XCTAssertTrue(model.imageReady, "本地文件本来就在,不该等缓存")
+        XCTAssertTrue(model.readyToBurn, "选了本地文件 + 盘,刻录按钮必须是能按的")
+        XCTAssertNil(model.notReadyReason)
+    }
+
+    /// 镜像还没下好 —— 按钮不该能按,而且**要说清楚为什么**。
+    @MainActor
+    func testUndownloadedCatalogImageBlocksTheButtonWithAReason() {
+        let model = FlasherModel()
+        model.devices = [makeDevice(id: 0)]
+        model.deviceIndex = 0
+        model.chosen = ChosenImage(
+            id: "debian/x", displayName: "x.iso", detail: "",
+            fileName: "x.iso", size: 1000, sha256: nil,
+            urls: [URL(string: "https://example.com/x.iso")!], origin: .catalog)
+        model.check = .ok
+
+        XCTAssertFalse(model.imageReady, "没下好的镜像不算准备好")
+        XCTAssertFalse(model.readyToBurn)
+        XCTAssertNotNil(model.notReadyReason, "不能让人对着一个按不动的按钮发呆")
+    }
+
     // MARK: - 枚举不许卡死
 
     /// **枚举设备必须在有限时间内回来。**
