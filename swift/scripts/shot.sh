@@ -20,7 +20,15 @@ BIN="$ROOT/.build/release/osiso"
 [ -x "$BIN" ] || { echo "先 swift build -c release" >&2; exit 1; }
 
 # 先把上一次残留的实例赶走 —— 否则会截到旧窗口。
+#
+# **要按名字杀,不能只杀 $BIN** —— 界面上跑着的可能是别处构建出来的:
+# Xcode 的 DerivedData(`.../Build/Products/Debug/osiso.app`)、打包出来的
+# `pack/osiso.app`、上一次界面测试留下的。`tell application "osiso" to activate`
+# 激活的是**注册在窗口服务器里的那个**,不一定是刚起的这个 ——
+# 于是你会截到一台完全不相干的旧窗口,而且看不出哪里不对。
 pkill -9 -f "$BIN" 2>/dev/null || true
+pkill -9 -f "DerivedData/osiso" 2>/dev/null || true
+pkill -9 -f "/osiso.app/Contents/MacOS/osiso" 2>/dev/null || true
 sleep 0.4
 
 DEMO=""
