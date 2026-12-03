@@ -2471,6 +2471,22 @@
           }
         }
       }
+    },
+    "err.openFailed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打不开设备"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot open the device"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

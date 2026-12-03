@@ -111,6 +111,9 @@ enum DiskError: LocalizedError {
     case compressedImage
     /// 要提权才能写裸设备。
     case needsPrivilege
+    /// 打不开设备 —— **说清楚是哪一种**,别一律报「需要管理员权限」
+    /// (提权之后已经是 root 了,那个提示是误导)。
+    case openFailed(device: String, errno: Int32, unmounted: Bool, tried: String)
     /// 用户中途喊停。
     case cancelled
 
@@ -132,6 +135,7 @@ enum DiskError: LocalizedError {
         case .systemDiskRefused: return "systemDisk"
         case .compressedImage: return "compressedImage"
         case .needsPrivilege: return "needsPrivilege"
+        case .openFailed: return "openFailed"
         case .cancelled: return "cancel"
         }
     }
@@ -140,6 +144,8 @@ enum DiskError: LocalizedError {
     var detail: String {
         switch self {
         case .open(let p): return p
+        case .openFailed(let dev, let code, let unmounted, let tried):
+            return "\(dev) · errno \(code) · 卸载\(unmounted ? "成功" : "失败") · 试过: \(tried)"
         case .sizeMismatch(let w, let e): return "\(w) / \(e)"
         default: return ""
         }
@@ -331,30 +337,27 @@ enum Disk {
         guard total > 0 else { throw DiskError.tooShort }
 
         // 挂着的盘写不进去 —— 先卸载。
+        var unmounted = true
         if unmountFirst {
             progress(.preparing, 0, total)
-            unmount(device)
+            unmounted = unmount(device)
+            // **卸载之后要等一下。** macOS 这一刻还占着盘
+            // (diskarbitrationd 正在松手),马上开写会 EPERM。
+            usleep(600_000)
         }
 
-        // O_EXLOCK:建议性独占锁 —— 别让 macOS 往正在写的盘上自动挂载。
-        let outFD = Darwin.open(device, O_WRONLY | O_EXLOCK)
-        guard outFD >= 0 else {
-            // 分清楚两种"打不开":
-            //   * 块设备 + EACCES —— 是权限不够,要提权;
-            //   * EROFS —— 是这块盘只读;
-            //   * 别的 —— 就是打不开。
-            let code = errno
-            var dst = stat()
-            let isBlockDevice = stat(device, &dst) == 0 && (dst.st_mode & S_IFMT) == S_IFBLK
-            if code == EROFS {
-                throw DiskError.readOnlyDevice
-            }
-            if isBlockDevice && (code == EACCES || code == EPERM) {
-                throw DiskError.needsPrivilege
-            }
-            throw DiskError.open(device)
+        // 开设备。**macOS 上不是一次就成** —— 依次试,每一步的错都记下来。
+        let opened = openDevice(device)
+        guard opened.fd >= 0 else {
+            // **说清楚是哪一种**,别一律报「需要管理员权限」——
+            // 那个提示在提权之后(已经是 root 了)是误导。
+            throw DiskError.openFailed(device: device, errno: opened.errno,
+                                       unmounted: unmounted, tried: opened.tried)
         }
+        let outFD = opened.fd
         defer { Darwin.close(outFD) }
+        // 读回来要**从同一个口子读** —— 写的是 rdisk 就得从 rdisk 读。
+        let openedPath = opened.path
 
         // 不走统一缓冲区缓存 —— 写直达设备,读回来验的才是盘上的东西。
         _ = fcntl(outFD, F_NOCACHE, 1)
@@ -419,7 +422,7 @@ enum Disk {
 
         if verify {
             progress(.verifying, 0, written)
-            let got = try hashDevice(path: device, bytes: written, shouldCancel: shouldCancel) { done in
+            let got = try hashDevice(path: openedPath, bytes: written, shouldCancel: shouldCancel) { done in
                 progress(.verifying, done, written)
             }
             let want = hasher.finalize().map { String(format: "%02x", $0) }.joined()
@@ -490,6 +493,58 @@ enum Disk {
         code == EBUSY || code == ENXIO || code == EAGAIN
     }
 
+    /// 开设备 —— 依次试几种开法,哪一种成了用哪一种。
+    ///
+    /// **裸设备(`/dev/rdiskN`)排在最前面** —— 这不是随便排的:
+    ///
+    /// `O_EXLOCK` 是在**设备节点的 inode** 上取独占锁。
+    /// `/dev/diskN` 的 inode 正被**挂载着的卷**占着 → 锁取不到 → EPERM。
+    /// `/dev/rdiskN` 是**另一个 inode**,挂载的卷占不到它 → 锁能取到。
+    ///
+    /// 这也是 Etcher 写 `/dev/rdiskN` 的原因(drivelist 的 `raw` 字段),
+    /// 顺带还绕过了缓冲层,快得多。
+    ///
+    /// 每一步的 errno 都记下来 —— 失败了要说得清是哪一种,
+    /// 而不是笼统地报「需要管理员权限」(提权之后已经是 root 了,那话是误导)。
+    private static func openDevice(_ device: String) -> (fd: Int32, errno: Int32, tried: String, path: String) {
+        let name = (device as NSString).lastPathComponent
+        let raw = "/dev/r" + name
+        var tried: [String] = []
+
+        func attempt(_ path: String, _ flags: Int32, _ label: String) -> Int32 {
+            let fd = Darwin.open(path, flags)
+            if fd < 0 {
+                tried.append("\(label)=errno\(errno)")
+            } else {
+                tried.append("\(label)=成功")
+            }
+            return fd
+        }
+
+        // 1 —— 裸设备 + 独占锁(Etcher 的做法)。
+        var fd = attempt(raw, O_WRONLY | O_EXLOCK, "rdisk+锁")
+        if fd >= 0 { return (fd, 0, tried.joined(separator: " "), raw) }
+
+        // 2 —— 缓冲设备 + 独占锁。
+        fd = attempt(device, O_WRONLY | O_EXLOCK, "disk+锁")
+        if fd >= 0 { return (fd, 0, tried.joined(separator: " "), device) }
+
+        // 3 —— 刚卸载完,系统可能还没松手。等一下再试。
+        usleep(800_000)
+        fd = attempt(raw, O_WRONLY | O_EXLOCK, "rdisk+锁(等过)")
+        if fd >= 0 { return (fd, 0, tried.joined(separator: " "), raw) }
+        fd = attempt(device, O_WRONLY | O_EXLOCK, "disk+锁(等过)")
+        if fd >= 0 { return (fd, 0, tried.joined(separator: " "), device) }
+
+        // 4 —— 去掉独占锁 —— 有时候锁本身才是过不去的那道坎。
+        fd = attempt(raw, O_WRONLY, "rdisk")
+        if fd >= 0 { return (fd, 0, tried.joined(separator: " "), raw) }
+        fd = attempt(device, O_WRONLY, "disk")
+        if fd >= 0 { return (fd, 0, tried.joined(separator: " "), device) }
+
+        return (-1, errno, tried.joined(separator: " "), device)
+    }
+
     // MARK: 目标盘的最后一道检查
 
     /// 目标盘能不能写 —— **在真正开写之前查一遍**。
@@ -549,19 +604,25 @@ enum Disk {
     /// 卸载挂载点。
     ///
     /// 先老老实实卸,不行就 force —— 盘上有别的用户打开的文件时只能 force。
-    static func unmount(_ device: String) {
-        run(["unmountDisk", device])
-        run(["unmount", "force", device])
+    ///
+    /// **返回有没有卸掉** —— 卸不掉的话,后面开写会失败,得让人知道。
+    static func unmount(_ device: String) -> Bool {
+        let a = run(["unmountDisk", device])
+        let b = run(["unmount", "force", device])
+        return a || b
     }
 
-    private static func run(_ args: [String]) {
+    /// 跑一个 diskutil 子命令 —— 返回成功与否。
+    @discardableResult
+    private static func run(_ args: [String]) -> Bool {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/sbin/diskutil")
         p.arguments = args
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
-        try? p.run()
+        do { try p.run() } catch { return false }
         p.waitUntilExit()
+        return p.terminationStatus == 0
     }
 
     // MARK: plist
