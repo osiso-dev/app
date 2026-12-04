@@ -98,50 +98,60 @@ final class SystemBackend: DiskBackend {
     }
 
     func open(_ path: String) throws -> DiskHandle {
+        // claim 失败的原因要带出来 —— 「谁占着这块盘」是最关键的线索。
         // **先独占这块盘。**
         //
         // macOS 上写整盘**必须先 claim** —— 没有 claim 的话,
         // 打开块设备写会拿到 EPERM,就算是 root 也一样。
         // 是 diskarbitrationd 管的:不 claim 就不给写。
         // (Etcher 的 drivelist 里那一堆 DiskArbitration 的东西,就是为了这个。)
-        let claimed = claim(path)
+        let claimCtx = claim(path)
         let opened = openDevice(path)
         guard opened.fd >= 0 else {
             throw DiskError.openFailed(device: path, errno: opened.errno,
-                                       unmounted: true, tried: opened.tried)
+                                       unmounted: true,
+                                       tried: opened.tried + " · claim=\(claimCtx.reason.isEmpty ? "成了" : claimCtx.reason)")
         }
-        return SystemHandle(fd: opened.fd, path: opened.path, claimed: claimed, device: path)
+        return SystemHandle(fd: opened.fd, path: opened.path, claimed: claimCtx.claimed, device: path)
     }
 
     /// 独占这块盘 —— 返回有没有 claim 上。
     ///
     /// claim 是**异步**的(有回调),这里用信号量等它。
     /// 等不到就算了 —— 后面开设备会失败,错��会说清楚。
-    private func claim(_ path: String) -> Bool {
-        guard let session = DA.session else { return false }
-        let name = (path as NSString).lastPathComponent
-        guard let disk = DADiskCreateFromBSDName(kCFAllocatorDefault, session, name) else { return false }
-
+    private func claim(_ path: String) -> ClaimContext {
         let ctx = ClaimContext()
+        guard let session = DA.session else { return ctx }
+        let name = (path as NSString).lastPathComponent
+        guard let disk = DADiskCreateFromBSDName(kCFAllocatorDefault, session, name) else { return ctx }
+
         // C 的函数指针**不能捕获上下文** —— 要传的东西走 callbackContext 参数。
         //
         // DADiskClaim(disk, options, release, releaseContext, callback, callbackContext)
         // —— claim 完成的回调是**第五个**参数。
         let handler: DADiskClaimCallback = { _, dissenter, raw in
             let c = Unmanaged<ClaimContext>.fromOpaque(raw!).takeUnretainedValue()
-            // dissenter 为 nil 才算 claim 上 —— 有 dissenter 就是被别人占着。
-            if dissenter == nil { c.claimed = true }
+            // dissenter 为 nil 才算 claim 上 —— 有 dissenter 就是**被别人占着**,
+            // 它的说明就是「为什么不给写」,必须带出来。
+            if dissenter == nil {
+                c.claimed = true
+            } else {
+                c.reason = dissenter.flatMap { DADissenterGetStatusString($0) as String? }
+                    ?? "被别的东西占着"
+            }
             c.done.signal()
         }
         DADiskClaim(disk, 0, nil, nil, handler, Unmanaged.passUnretained(ctx).toOpaque())
         _ = ctx.done.wait(timeout: .now() + 5)
-        return ctx.claimed
+        return ctx
     }
 
     /// claim 回调要用的东西 —— 通过 context 指针传进去。
     private final class ClaimContext {
         let done = DispatchSemaphore(value: 0)
         var claimed = false
+        /// claim 失败的原因。
+        var reason = ""
     }
 
     func unmount(_ path: String) -> Bool {
