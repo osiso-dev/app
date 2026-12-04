@@ -326,11 +326,9 @@ final class FlasherModel {
     func refreshDevices() {
         // UI 测试:设备是定死的 —— 别让真设备把演示设备冲掉。
         guard !isUITest else { return }
-        // 兜底文案在主线程上取 —— `L.t` 要读界面语言,不该在后台碰。
-        let unknown = L.t("common.unknown")
         Task { [weak self] in
             let list = await Task.detached(priority: .userInitiated) {
-                Disk.list(unknownModel: unknown)
+                Disk.list()
             }.value
             await MainActor.run { self?.applyDevices(list) }
         }
@@ -339,7 +337,7 @@ final class FlasherModel {
     /// 同步列设备 —— 给 MCP 用(它没有界面,等一会儿无所谓)。
     func refreshDevicesNow() {
         guard !isUITest else { return }
-        applyDevices(Disk.list(unknownModel: L.t("common.unknown")))
+        applyDevices(Disk.list())
     }
 
     private func applyDevices(_ list: [Device]) {

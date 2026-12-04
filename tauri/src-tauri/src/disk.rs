@@ -35,15 +35,122 @@ impl Device {
     pub fn size_text(&self) -> String {
         crate::cache::human_size(self.size_bytes)
     }
+
+    /// 能不能当目标 —— **内置盘与系统盘不做目标**。
+    ///
+    /// 收在这里(而不是各平台的枚举函数里)是刻意的:
+    /// 那样「哪些盘不给烧」这条规矩就只有一个地方,
+    /// 换成假后端时也一样成立。
+    pub fn writable(&self) -> bool {
+        !self.is_internal && !self.is_system
+    }
 }
 
 /// 列出可写的块设备。
 pub fn list() -> Vec<Device> {
-    match std::env::consts::OS {
-        "macos" => list_macos(),
-        "linux" => list_linux(),
-        "windows" => list_windows(),
-        _ => Vec::new(),
+    backend()
+        .devices()
+        .into_iter()
+        .filter(|d| d.writable())
+        .collect()
+}
+
+/// 一个能写的目标 —— 真设备、假设备都实现它。
+pub trait WriteTarget: Send {
+    /// 写一段。
+    fn write_all(&mut self, buf: &[u8]) -> Result<(), String>;
+    /// 落盘。
+    fn sync(&mut self) -> Result<(), String>;
+    /// 读回来 —— 校验用。
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, String>;
+}
+
+/// 磁盘层的后端 —— **换掉它,整套流程就能在假盘上跑**。
+///
+/// 真的系统在这一层之下(`SystemDisk`)。
+/// 上面的一切(选盘、护栏、写入、校验)都只认这个协议,
+/// 所以后端一换,整套流程就能被完整地驱动一遍 —— 不碰真盘、不要管理员密码。
+pub trait DiskSystem: Send + Sync {
+    /// 现在能看到的设备。
+    fn devices(&self) -> Vec<Device>;
+    /// 打开设备写。
+    fn open_for_write(&self, device: &str) -> Result<Box<dyn WriteTarget>, String>;
+    /// 卸载挂载点。
+    fn unmount(&self, device: &str) -> Result<(), String>;
+}
+
+fn slot() -> &'static std::sync::RwLock<std::sync::Arc<dyn DiskSystem>> {
+    static SLOT: std::sync::OnceLock<std::sync::RwLock<std::sync::Arc<dyn DiskSystem>>> =
+        std::sync::OnceLock::new();
+    SLOT.get_or_init(|| std::sync::RwLock::new(std::sync::Arc::new(SystemDisk)))
+}
+
+/// 现在的后端 —— 默认是真的系统。
+pub fn backend() -> std::sync::Arc<dyn DiskSystem> {
+    slot().read().unwrap().clone()
+}
+
+/// 换掉后端 —— 测试用。
+pub fn set_backend(system: std::sync::Arc<dyn DiskSystem>) {
+    *slot().write().unwrap() = system;
+}
+
+/// 真的系统 —— diskutil / lsblk / Get-Disk + 裸设备。
+pub struct SystemDisk;
+
+impl DiskSystem for SystemDisk {
+    fn devices(&self) -> Vec<Device> {
+        match std::env::consts::OS {
+            "macos" => list_macos(),
+            "linux" => list_linux(),
+            "windows" => list_windows(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn open_for_write(&self, device: &str) -> Result<Box<dyn WriteTarget>, String> {
+        Ok(Box::new(FileTarget::new(crate::flasher::open_device(device)?)))
+    }
+
+    fn unmount(&self, device: &str) -> Result<(), String> {
+        crate::flasher::unmount(device)
+    }
+}
+
+/// 真的设备句柄。
+struct FileTarget {
+    file: std::fs::File,
+}
+
+impl FileTarget {
+    fn new(file: std::fs::File) -> Self {
+        Self { file }
+    }
+}
+
+impl WriteTarget for FileTarget {
+    fn write_all(&mut self, buf: &[u8]) -> Result<(), String> {
+        std::io::Write::write_all(&mut self.file, buf).map_err(|e| e.to_string())
+    }
+
+    fn sync(&mut self) -> Result<(), String> {
+        self.file.sync_all().map_err(|e| e.to_string())
+    }
+
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, String> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::FileExt;
+            self.file.read_at(buf, offset).map_err(|e| e.to_string())
+        }
+        #[cfg(not(unix))]
+        {
+            use std::io::{Read, Seek, SeekFrom};
+            self.file
+                .seek(SeekFrom::Start(offset))
+                .map_err(|e| e.to_string())?;
+            self.file.read(buf).map_err(|e| e.to_string())
+        }
     }
 }
 

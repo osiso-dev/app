@@ -9,6 +9,7 @@
 //!
 //! **Windows 上要有管理员权限** —— `\\.\PhysicalDriveN` 的独占写句柄。
 
+use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::Path;
@@ -24,10 +25,12 @@ pub fn write_image(image: &Path, device: &str, progress: Progress<'_>) -> Result
         return Err("镜像文件是空的".into());
     }
 
-    // 挂着的盘写不进去 —— 先卸载。
-    unmount(device)?;
+    let backend = crate::disk::backend();
 
-    let mut dst = open_device(device)?;
+    // 挂着的盘写不进去 —— 先卸载。
+    backend.unmount(device)?;
+
+    let mut dst = backend.open_for_write(device)?;
 
     let buf_size = 8 * 1024 * 1024;
     let mut buf = vec![0u8; buf_size];
@@ -45,14 +48,45 @@ pub fn write_image(image: &Path, device: &str, progress: Progress<'_>) -> Result
     }
 
     // 数据落盘再走 —— 别在数据还在缓冲区里的时候拔盘。
-    dst.flush().map_err(|e| format!("刷新失败: {e}"))?;
-    dst.sync_all().map_err(|e| format!("sync 失败: {e}"))?;
+    dst.sync().map_err(|e| format!("sync 失败: {e}"))?;
 
-    // 读回开头 1 MiB 比一比 —— 确认真的写进去了,而不是只报告"成功"。
-    match verify_head(image, device, 1024 * 1024) {
-        Ok(true) => {}
-        Ok(false) => return Err("写完了,但读回来对不上 —— 设备或镜像有问题".into()),
-        Err(e) => return Err(format!("写完了,但校验失败: {e}")),
+    // 写了多少 == 镜像多大 —— 对不上就是写了个半截,不能报成功。
+    if written != total {
+        return Err(format!("写了一半就断了 —— 写了 {written} 字节,镜像有 {total} 字节"));
+    }
+
+    // **读回整段比一比** —— 确认真的写进去了,而不是只报告"成功"。
+    //
+    // 只比开头 1 MiB 是不够的:**写了一半**的盘,开头是对的 ——
+    // 只比开头会把半张盘报成成功。契约要的是整段。
+    let mut src_hash = Sha256::new();
+    let mut got = 0u64;
+    {
+        let mut src2 = File::open(image).map_err(|e| format!("打不开镜像文件: {e}"))?;
+        let mut buf2 = vec![0u8; buf_size];
+        loop {
+            let n = src2.read(&mut buf2).map_err(|e| format!("读镜像出错: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            src_hash.update(&buf2[..n]);
+        }
+    }
+
+    let mut dev_hash = Sha256::new();
+    let mut rbuf = vec![0u8; buf_size];
+    while got < written {
+        let want = std::cmp::min(buf_size as u64, written - got) as usize;
+        let n = dst.read_at(got, &mut rbuf[..want]).map_err(|e| format!("读回失败: {e}"))?;
+        if n == 0 {
+            return Err("读回来的比写的少 —— 盘中途出问题了".into());
+        }
+        dev_hash.update(&rbuf[..n]);
+        got += n as u64;
+    }
+
+    if src_hash.finalize() != dev_hash.finalize() {
+        return Err("写完了,但读回来对不上 —— 设备或镜像有问题".into());
     }
 
     Ok(())
@@ -60,7 +94,7 @@ pub fn write_image(image: &Path, device: &str, progress: Progress<'_>) -> Result
 
 /// 打开块设备。Unix 上直接以写方式打开。
 #[cfg(unix)]
-fn open_device(device: &str) -> Result<File, String> {
+pub(crate) fn open_device(device: &str) -> Result<File, String> {
     use std::os::unix::fs::OpenOptionsExt;
     File::options()
         .write(true)
@@ -77,7 +111,7 @@ fn open_device(device: &str) -> Result<File, String> {
 ///     别的进程占着这个盘就开不了;
 ///   * **必须管理员权限** —— 普通进程打不开物理设备。
 #[cfg(windows)]
-fn open_device(device: &str) -> Result<File, String> {
+pub(crate) fn open_device(device: &str) -> Result<File, String> {
     use std::os::windows::fs::OpenOptionsExt;
     File::options()
         .read(true)
@@ -96,7 +130,7 @@ fn open_device(device: &str) -> Result<File, String> {
 }
 
 /// 卸载设备。macOS 用 diskutil,Linux 交给 umount,Windows 摘掉盘符。
-fn unmount(device: &str) -> Result<(), String> {
+pub(crate) fn unmount(device: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         let out = std::process::Command::new("diskutil")

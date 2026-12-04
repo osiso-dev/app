@@ -15,6 +15,8 @@ pub mod disk;
 pub mod download;
 pub mod flasher;
 pub mod mcp;
+#[cfg(test)]
+pub mod stub;
 
 use std::collections::HashMap;
 use std::path::PathBuf;

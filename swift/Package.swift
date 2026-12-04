@@ -9,6 +9,6 @@ let package = Package(
             name: "osiso",
             path: "Sources/osiso",
             resources: [.process("Resources")]
-        )
+        ),
     ]
 )
