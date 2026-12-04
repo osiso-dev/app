@@ -321,6 +321,8 @@ struct FlowDriveRow: View {
 /// 选镜像、选盘的时候它就在那儿看着,不用滚。
 struct BurnPanel: View {
     let model: FlasherModel
+    /// 刚复制过 —— 按钮上给个反馈。
+    @State private var copied = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -329,14 +331,31 @@ struct BurnPanel: View {
             // **出了什么事要说出来** —— 以前 errorText 只设不显示,
             // 用户对着一个按不动的按钮,什么都不知道。
             if !model.errorText.isEmpty, model.flash != .running {
-                HStack(alignment: .top, spacing: 7) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 11))
-                        .foregroundColor(Color.danger)
-                    Text(model.errorText)
-                        .font(.system(size: 12))
-                        .foregroundColor(Color.danger)
-                        .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top, spacing: 7) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11))
+                            .foregroundColor(Color.danger)
+                        // **能选中、能复制** —— 用户要自己把错误文本拿走。
+                        Text(model.errorText)
+                            .font(.system(size: 12))
+                            .foregroundColor(Color.danger)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    // **一键复制诊断信息** —— 拿去报 bug,或者自己分析。
+                    Button {
+                        copyDiagnostics()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 10))
+                            Text(copied ? L.t("diag.copied") : L.t("diag.copy"))
+                                .font(.system(size: 11))
+                        }
+                    }
+                    .buttonStyle(GhostStyle(tint: .ink2))
+                    .accessibilityIdentifier("diag.copy")
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -403,6 +422,18 @@ struct BurnPanel: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 9).stroke(Color.line))
         }
+    }
+
+    // MARK: 复制诊断信息
+
+    /// 把诊断信息放进剪贴板。
+    ///
+    /// **没有遥测** —— 只复制到本机剪贴板,发不发是用户自己的事。
+    private func copyDiagnostics() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(model.diagnostics(), forType: .string)
+        copied = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { copied = false }
     }
 
     // MARK: 各种状态

@@ -1006,6 +1006,28 @@ final class FlasherModel {
     }
 
     /// 写入状态 —— MCP 的 `flash_status` 与界面的状态栏是同一个来源。
+    /// 诊断信息 —— **用户拿去报 bug,或者自己分析**。
+    ///
+    /// **没有遥测**:这一段只在本机生成,发不发是用户自己的事。
+    func diagnostics() -> String {
+        var lines: [String] = []
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        lines.append("osiso \(version ?? "dev") · \(ProcessInfo.processInfo.operatingSystemVersionString)")
+        lines.append("错误: \(errorText.isEmpty ? "(无)" : errorText)")
+        if let d = selectedDevice {
+            lines.append("目标: \(d.path) · \(d.model) · \(d.sizeText) · 卷名 \(d.volumeName ?? "-")")
+        } else {
+            lines.append("目标: (未选)")
+        }
+        if let i = chosen {
+            lines.append("镜像: \(i.fileName) · \(Fmt.size(i.size))")
+        } else {
+            lines.append("镜像: (未选)")
+        }
+        lines.append("阶段: \(flashPhase.rawValue) · 校验: \(flashVerified ? "已校验" : "未校验")")
+        return lines.joined(separator: "\n")
+    }
+
     func flashStatus() -> [String: Any] {
         [
             "flashing": flashing,

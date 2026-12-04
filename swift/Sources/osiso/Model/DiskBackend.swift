@@ -98,12 +98,50 @@ final class SystemBackend: DiskBackend {
     }
 
     func open(_ path: String) throws -> DiskHandle {
+        // **先独占这块盘。**
+        //
+        // macOS 上写整盘**必须先 claim** —— 没有 claim 的话,
+        // 打开块设备写会拿到 EPERM,就算是 root 也一样。
+        // 是 diskarbitrationd 管的:不 claim 就不给写。
+        // (Etcher 的 drivelist 里那一堆 DiskArbitration 的东西,就是为了这个。)
+        let claimed = claim(path)
         let opened = openDevice(path)
         guard opened.fd >= 0 else {
             throw DiskError.openFailed(device: path, errno: opened.errno,
                                        unmounted: true, tried: opened.tried)
         }
-        return SystemHandle(fd: opened.fd, path: opened.path)
+        return SystemHandle(fd: opened.fd, path: opened.path, claimed: claimed, device: path)
+    }
+
+    /// 独占这块盘 —— 返回有没有 claim 上。
+    ///
+    /// claim 是**异步**的(有回调),这里用信号量等它。
+    /// 等不到就算了 —— 后面开设备会失败,错��会说清楚。
+    private func claim(_ path: String) -> Bool {
+        guard let session = DA.session else { return false }
+        let name = (path as NSString).lastPathComponent
+        guard let disk = DADiskCreateFromBSDName(kCFAllocatorDefault, session, name) else { return false }
+
+        let ctx = ClaimContext()
+        // C 的函数指针**不能捕获上下文** —— 要传的东西走 callbackContext 参数。
+        //
+        // DADiskClaim(disk, options, release, releaseContext, callback, callbackContext)
+        // —— claim 完成的回调是**第五个**参数。
+        let handler: DADiskClaimCallback = { _, dissenter, raw in
+            let c = Unmanaged<ClaimContext>.fromOpaque(raw!).takeUnretainedValue()
+            // dissenter 为 nil 才算 claim 上 —— 有 dissenter 就是被别人占着。
+            if dissenter == nil { c.claimed = true }
+            c.done.signal()
+        }
+        DADiskClaim(disk, 0, nil, nil, handler, Unmanaged.passUnretained(ctx).toOpaque())
+        _ = ctx.done.wait(timeout: .now() + 5)
+        return ctx.claimed
+    }
+
+    /// claim 回调要用的东西 —— 通过 context 指针传进去。
+    private final class ClaimContext {
+        let done = DispatchSemaphore(value: 0)
+        var claimed = false
     }
 
     func unmount(_ path: String) -> Bool {
@@ -118,10 +156,15 @@ final class SystemBackend: DiskBackend {
     private final class SystemHandle: DiskHandle {
         private var fd: Int32
         private let path: String
+        /// 有没有独占这块盘 —— 关的时候要还回去。
+        private let claimed: Bool
+        private let device: String
 
-        init(fd: Int32, path: String) {
+        init(fd: Int32, path: String, claimed: Bool, device: String) {
             self.fd = fd
             self.path = path
+            self.claimed = claimed
+            self.device = device
         }
 
         deinit { close() }
@@ -163,6 +206,14 @@ final class SystemBackend: DiskBackend {
             if fd >= 0 {
                 Darwin.close(fd)
                 fd = -1
+            }
+            // 还回独占权 —— 不还的话,这块盘会被一直占着。
+            if claimed, let session = DA.session {
+                let name = (device as NSString).lastPathComponent
+                if let disk = DADiskCreateFromBSDName(kCFAllocatorDefault, session, name) {
+                    let done = DispatchSemaphore(value: 0)
+                    DADiskUnclaim(disk)
+                }
             }
         }
     }
